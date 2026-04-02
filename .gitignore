@@ -12,3 +12,4 @@ build/
 .ruff_cache/
 .mypy_cache/
 *.DS_Store
+.claude/current-task
