@@ -1,7 +1,7 @@
 # Valt Client SDK Design Document
 
 **Date:** 2026-04-02
-**Status:** Draft
+**Status:** Draft (revision 2, post external review)
 **Covers:** vl-49 (SDK architecture) and vl-50 (Python + Node/TS specification)
 **Input:** `docs/sdk/research-sdk-cli-patterns.md` (external research), existing codebase
 
@@ -45,14 +45,15 @@ A convenience helper (`valt.cursor.FileCursorStore`) is provided for simple case
 
 ## 3. Python SDK Architecture
 
-### 3.1 Package layout
+### 3.1 Package layout and distribution
 
-The SDK lives inside the existing `valt` package. No separate PyPI package. Consumers install `valt` and import `valt.client`.
+**The SDK is a separate distribution from the server.** Consumers install `valt` (the slim SDK) and do not pull in FastAPI, SQLAlchemy, Alembic, Stripe, or any server dependencies. The server is distributed as `valt-server` (or installed via `valt[server]`).
+
+Monorepo, two distributions:
 
 ```
 src/valt/
   __init__.py              # version
-  cli.py                   # CLI (rewired to use client)
   client/
     __init__.py            # re-exports: Valt, SyncService, SearchService
     core.py                # Valt class (main client)
@@ -63,17 +64,43 @@ src/valt/
     models.py              # Client-side Pydantic models (mirrors server schemas)
     exceptions.py          # ValtError hierarchy
     config.py              # Config loading (XDG paths)
-    cursor.py              # FileCursorStore convenience helper
+    cursor.py              # CursorStore protocol + FileCursorStore
+  cli.py                   # CLI (rewired to use client)
   server/                  # (existing server code, unchanged)
     ...
 ```
+
+**pyproject.toml changes:**
+
+The base `valt` package depends only on `httpx` and `pydantic`. Server dependencies move to an extra:
+
+```toml
+[project]
+name = "valt"
+dependencies = [
+    "httpx>=0.27",
+    "pydantic>=2.10",
+    "click>=8.1",
+    "rich>=13.0",
+]
+
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "sqlalchemy[asyncio]>=2.0",
+    # ... all current server deps
+]
+```
+
+bloon adds `valt` to its dependencies. It gets the client SDK and CLI. It does not get FastAPI.
 
 ### 3.2 Client initialization
 
 ```python
 from valt.client import Valt
 
-# Explicit construction (library use)
+# Explicit construction (library use) - ALWAYS requires api_key
 client = Valt(api_key="vlt_abc123_secret456", base_url="https://valt.example.com")
 
 # From config file (CLI use)
@@ -81,9 +108,12 @@ client = Valt.from_config()  # reads ~/.config/valt/config.json
 
 # From environment (CI/deployment use)
 client = Valt.from_env()  # reads VALT_API_KEY, VALT_BASE_URL
+
+# Auto-resolve: env vars > config file > error
+client = Valt.auto()
 ```
 
-Resolution order for `Valt()` with no arguments: env vars > config file > error.
+The `Valt()` constructor is always explicit and requires `api_key`. No magic resolution. Implicit resolution is opt-in via `Valt.auto()`, `Valt.from_env()`, or `Valt.from_config()`.
 
 ### 3.3 Resource namespacing
 
@@ -146,12 +176,18 @@ class PullResponse(BaseModel):
     next_cursor: int
     has_more: bool
 
+class DeviceInfo(BaseModel):
+    device_id: str
+    name: str
+    last_seen_at: datetime | None = None
+    created_at: datetime
+
 class SyncStatus(BaseModel):
     total_entries: int
     entries_by_producer: dict[str, int]
     entries_by_kind: dict[str, int]
     highest_change_seq: int
-    devices: list[dict]
+    devices: list[DeviceInfo]
 
 class SearchHit(BaseModel):
     id: UUID
@@ -178,9 +214,18 @@ class HealthResponse(BaseModel):
 
 class ValtError(Exception):
     """Base exception for all Valt SDK errors."""
-    def __init__(self, message: str, status_code: int | None = None, request_id: str | None = None):
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        request_id: str | None = None,
+        error_code: str | None = None,
+        body: dict | None = None,
+    ):
         self.status_code = status_code
         self.request_id = request_id
+        self.error_code = error_code   # machine-readable: "plan_limit_exceeded", "cursor_expired", etc.
+        self.body = body               # full parsed response body for programmatic recovery
         super().__init__(message)
 
 class ValtAuthError(ValtError):
@@ -192,8 +237,15 @@ class ValtForbiddenError(ValtError):
 class ValtNotFoundError(ValtError):
     """404: Resource not found."""
 
+class ValtValidationError(ValtError):
+    """422: Request validation failed. `self.body` contains field-level errors."""
+
 class ValtConflictError(ValtError):
     """409: Idempotency key reused with different body."""
+
+class ValtStaleCursorError(ValtError):
+    """Cursor is too old; tombstone window has passed. Client must full-resync (cursor=0).
+    Raised when the server indicates the cursor has expired."""
 
 class ValtPlanLimitError(ValtError):
     """402: Plan limit exceeded."""
@@ -215,6 +267,8 @@ class ValtServerError(ValtError):
 class ValtConnectionError(ValtError):
     """Network connectivity failure."""
 ```
+
+The `error_code` and `body` fields on the base class enable programmatic recovery without string parsing. For example, bloon's stale-cursor recovery path checks `isinstance(exc, ValtStaleCursorError)` instead of parsing error messages.
 
 ### 3.6 Core client implementation
 
@@ -244,6 +298,7 @@ class Valt:
     ):
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
+        self._owns_client = http_client is None  # only close what we created
         self._client = http_client or httpx.Client(
             base_url=self._base_url,
             headers={
@@ -271,13 +326,24 @@ class Valt:
         base_url = os.environ.get("VALT_BASE_URL", "https://valt.example.com")
         return cls(api_key=api_key, base_url=base_url)
 
+    @classmethod
+    def auto(cls) -> "Valt":
+        """Auto-resolve credentials: env vars > config file > error."""
+        import os
+        api_key = os.environ.get("VALT_API_KEY")
+        base_url = os.environ.get("VALT_BASE_URL")
+        if api_key:
+            return cls(api_key=api_key, base_url=base_url or "https://valt.example.com")
+        return cls.from_config()
+
     def health(self) -> HealthResponse:
         """Check server health (no auth required)."""
         resp = self._client.get("/api/v1/health")
         return HealthResponse(**resp.json())
 
     def close(self) -> None:
-        self._client.close()
+        if self._owns_client:
+            self._client.close()
 
     def __enter__(self) -> "Valt":
         return self
@@ -328,6 +394,28 @@ class SyncService:
         resp = _request(self._client, "GET", "/api/v1/sync/pull", params=params)
         return PullResponse(**resp.json())
 
+    def iter_pull(
+        self,
+        cursor: int = 0,
+        producers: list[str] | None = None,
+        kinds: list[str] | None = None,
+        batch_size: int = 1000,
+    ) -> Iterator[PullResponse]:
+        """Yield PullResponse pages until no more data. Primary pagination primitive.
+
+        Caller controls processing per page and decides when to commit the cursor.
+        Guards against non-advancing cursors to prevent infinite loops.
+        """
+        current_cursor = cursor
+        while True:
+            page = self.pull(cursor=current_cursor, limit=batch_size, producers=producers, kinds=kinds)
+            yield page
+            if not page.has_more:
+                break
+            if page.next_cursor <= current_cursor:
+                raise ValtError(f"Cursor did not advance: {page.next_cursor} <= {current_cursor}")
+            current_cursor = page.next_cursor
+
     def pull_all(
         self,
         cursor: int = 0,
@@ -335,16 +423,17 @@ class SyncService:
         kinds: list[str] | None = None,
         batch_size: int = 1000,
     ) -> tuple[list[SyncEntry], int]:
-        """Pull all entries since cursor, following pagination. Returns (entries, final_cursor)."""
+        """Pull all entries since cursor. Convenience wrapper over iter_pull().
+
+        Returns (all_entries, final_cursor). For large datasets, prefer iter_pull()
+        to process page-by-page without accumulating everything in memory.
+        """
         all_entries: list[SyncEntry] = []
-        current_cursor = cursor
-        while True:
-            page = self.pull(cursor=current_cursor, limit=batch_size, producers=producers, kinds=kinds)
+        final_cursor = cursor
+        for page in self.iter_pull(cursor=cursor, producers=producers, kinds=kinds, batch_size=batch_size):
             all_entries.extend(page.entries)
-            current_cursor = page.next_cursor
-            if not page.has_more:
-                break
-        return all_entries, current_cursor
+            final_cursor = page.next_cursor
+        return all_entries, final_cursor
 
     def status(self) -> SyncStatus:
         """Get sync status for the authenticated tenant."""
@@ -392,34 +481,45 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> httpx.Res
 
     request_id = resp.headers.get("x-request-id")
 
-    if resp.status_code < 400:
+    # Only 2xx is success. 3xx redirects are unexpected from an API and should error.
+    if 200 <= resp.status_code < 300:
         return resp
 
-    body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+    # Parse response body for machine-readable error context
+    body: dict = {}
+    if resp.headers.get("content-type", "").startswith("application/json"):
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+    error_code = body.get("error") or body.get("error_code")
     detail = body.get("detail", resp.text)
     msg = f"{resp.status_code}: {detail}"
+    common = {"status_code": resp.status_code, "request_id": request_id, "error_code": error_code, "body": body}
 
     match resp.status_code:
         case 401:
-            raise ValtAuthError(msg, status_code=401, request_id=request_id)
+            raise ValtAuthError(msg, **common)
         case 402:
             raise ValtPlanLimitError(
                 msg, limit=body.get("limit", ""), current=body.get("current", 0),
-                max_allowed=body.get("max", 0), status_code=402, request_id=request_id,
+                max_allowed=body.get("max", 0), **common,
             )
         case 403:
-            raise ValtForbiddenError(msg, status_code=403, request_id=request_id)
+            raise ValtForbiddenError(msg, **common)
         case 404:
-            raise ValtNotFoundError(msg, status_code=404, request_id=request_id)
+            raise ValtNotFoundError(msg, **common)
         case 409:
-            raise ValtConflictError(msg, status_code=409, request_id=request_id)
+            raise ValtConflictError(msg, **common)
+        case 422:
+            raise ValtValidationError(msg, **common)
         case 429:
             retry_after = int(resp.headers.get("retry-after", 0)) or None
-            raise ValtRateLimitError(msg, retry_after=retry_after, status_code=429, request_id=request_id)
+            raise ValtRateLimitError(msg, retry_after=retry_after, **common)
         case s if s >= 500:
-            raise ValtServerError(msg, status_code=s, request_id=request_id)
+            raise ValtServerError(msg, **common)
         case _:
-            raise ValtError(msg, status_code=resp.status_code, request_id=request_id)
+            raise ValtError(msg, **common)
 ```
 
 ### 3.9 Config loading
@@ -427,24 +527,42 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> httpx.Res
 ```python
 # valt/client/config.py
 import json
+import os
+import tempfile
 from pathlib import Path
 
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "valt" / "config.json"
+def _config_dir() -> Path:
+    """Resolve config directory honoring XDG_CONFIG_HOME."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "valt"
+    return Path.home() / ".config" / "valt"
+
+def _default_config_path() -> Path:
+    return _config_dir() / "config.json"
 
 def load_config(path: str | None = None) -> dict:
     """Load config from JSON file. Returns dict with 'api_key' and 'server_url'."""
-    config_path = Path(path) if path else DEFAULT_CONFIG_PATH
+    config_path = Path(path) if path else _default_config_path()
     if not config_path.exists():
         raise FileNotFoundError(f"Valt config not found at {config_path}. Run 'valt init' to set up.")
     with config_path.open() as f:
         return json.load(f)
 
 def save_config(config: dict, path: str | None = None) -> None:
-    """Save config to JSON file."""
-    config_path = Path(path) if path else DEFAULT_CONFIG_PATH
+    """Save config atomically with restricted permissions (0600)."""
+    config_path = Path(path) if path else _default_config_path()
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    with config_path.open("w") as f:
-        json.dump(config, f, indent=2)
+    # Atomic write: write to temp file then rename
+    fd, tmp_path = tempfile.mkstemp(dir=config_path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(config, f, indent=2)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, config_path)
+    except Exception:
+        os.unlink(tmp_path)
+        raise
 ```
 
 ### 3.10 Cursor convenience helper
@@ -452,27 +570,51 @@ def save_config(config: dict, path: str | None = None) -> None:
 ```python
 # valt/client/cursor.py
 import json
+import os
+import tempfile
 from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+@runtime_checkable
+class CursorStore(Protocol):
+    """Protocol for cursor persistence. Implement this to store cursors your way."""
+    def get(self, key: str = "_default") -> int: ...
+    def set(self, cursor: int, key: str = "_default") -> None: ...
 
 class FileCursorStore:
-    """Simple file-based cursor persistence. Not required, just convenient."""
+    """File-based cursor persistence with atomic writes. Not required, just convenient.
+
+    Usage pattern (advance cursor only after successful processing):
+        store = FileCursorStore("~/.local/share/valt/cursors.json")
+        for page in client.sync.iter_pull(cursor=store.get("bloon")):
+            process(page.entries)
+            store.set(page.next_cursor, "bloon")  # commit after processing
+    """
 
     def __init__(self, path: Path | str):
-        self._path = Path(path)
+        self._path = Path(path).expanduser()
 
-    def get(self, producer: str = "_default") -> int:
+    def get(self, key: str = "_default") -> int:
         if not self._path.exists():
             return 0
         data = json.loads(self._path.read_text())
-        return data.get(producer, 0)
+        return data.get(key, 0)
 
-    def set(self, cursor: int, producer: str = "_default") -> None:
+    def set(self, cursor: int, key: str = "_default") -> None:
         data = {}
         if self._path.exists():
             data = json.loads(self._path.read_text())
-        data[producer] = cursor
+        data[key] = cursor
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(data))
+        # Atomic write
+        fd, tmp_path = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp_path, self._path)
+        except Exception:
+            os.unlink(tmp_path)
+            raise
 ```
 
 ---
@@ -500,6 +642,7 @@ Changes to `cli.py`:
 - Each command creates `Valt.from_config()` and calls SDK methods
 - Error handling: catch `ValtError` subclasses, print user-friendly messages
 - Add `--json` flag to all commands for machine-readable output
+- `valt init` validates the API key (not just server health): after health check, call `client.sync.status()` to verify the key works. A user who saves a bad key should discover it immediately, not on their first push
 
 ---
 
@@ -542,11 +685,13 @@ This approach is only worth building when a second SDK actually ships. For now, 
 
 ## 6. Auth and Config Conventions
 
-### Config storage (XDG)
+### Config storage (XDG-compliant)
+
+The SDK honors `$XDG_CONFIG_HOME` (default: `~/.config`). Config files are written atomically and set to `0600` permissions to protect API keys.
 
 | Path | Purpose | Permissions |
 |------|---------|-------------|
-| `~/.config/valt/config.json` | Server URL, API key | 0600 |
+| `$XDG_CONFIG_HOME/valt/config.json` | Server URL, API key | 0600 |
 
 Config file format:
 ```json
@@ -600,9 +745,19 @@ No separate auth file for v1. The API key is the only credential. When OAuth dev
 - Tombstones (`is_deleted: true`) included so clients observe deletes
 - Filters: `producers`, `kinds`
 
-### SDK convenience: `pull_all`
+### Pagination: `iter_pull` is the primary primitive
 
-`client.sync.pull_all(cursor=0)` follows pagination automatically, returns all entries and the final cursor. Used for initial sync and full resync.
+`client.sync.iter_pull()` yields `PullResponse` pages one at a time. The caller processes each page and commits the cursor after successful processing. This is the recommended pattern for all sync operations.
+
+`client.sync.pull_all()` is convenience sugar that accumulates all entries in memory. Suitable for small datasets and initial sync, but not for large tenants (100K+ entries on Pro).
+
+The iterator guards against non-advancing cursors to prevent infinite loops.
+
+### Push does not return a cursor
+
+The push response returns counts (`created`, `updated`, `skipped`, `deleted`) but not a change sequence number. To get the current high-water mark after a push, call `client.sync.status()`. This is a deliberate API design: the push is fire-and-forget, and the cursor is only meaningful for pull operations.
+
+**Note:** The bloon migration doc says "bloon stores the returned change_seq after initial push." This needs correction: bloon should call status after the initial push to get the high-water mark, then use that as the pull cursor going forward.
 
 ### Conflict resolution
 
@@ -655,14 +810,31 @@ hits = client.search.query("groceries", producers=["bloon"], kinds=["task"])
 
 - Mock `httpx.Client` responses (same pattern as existing server tests)
 - Test each service method: correct URL, params, headers, response parsing
-- Test error mapping: every HTTP status code maps to the right exception
-- Test config loading: env vars, file, missing file, malformed file
+- Test error mapping: every HTTP status code maps to the right exception, including:
+  - 3xx redirects (should raise, not silently succeed)
+  - 418 and other unexpected 4xx
+  - 422 validation errors with structured body
+  - Malformed JSON bodies with `application/json` content-type
+  - HTML/text error responses
+  - Missing `x-request-id`
+  - Non-integer `Retry-After` header
+  - Non-advancing cursors in `iter_pull()`
+- Test config loading: env vars, file, missing file, malformed file, XDG_CONFIG_HOME override
+- Test `Valt` constructor: explicit only, `from_config()`, `from_env()`, `auto()` resolution
+- Test http_client ownership: close() only closes owned clients
 
-### Integration tests
+### Integration tests (mandatory in CI)
 
-- Optional, run against a real Valt server (`VALT_TEST_URL` env var)
-- Push/pull round-trip, search, status
-- Skipped in CI unless explicitly enabled
+SDK-vs-server integration tests run against the real FastAPI app (via `httpx.Client` with `app=` transport, no network). These catch model/param drift between hand-written SDK models and the server's actual responses.
+
+- Push/pull round-trip: push entries, pull them back, verify field-level equality
+- Search round-trip: push, search, verify headline and metadata
+- Status after push: verify counts match
+- Error paths: invalid API key, plan limit exceeded, stale cursor
+- `iter_pull()` pagination: push >1 batch worth of entries, verify all pages returned
+- Idempotency: push same batch twice, verify skipped counts
+
+These tests use the existing test fixtures (`conftest.py`) and do not require external infrastructure.
 
 ### CLI tests
 
@@ -688,9 +860,9 @@ No new dependencies. The SDK uses `httpx` and `pydantic`, both already in `pypro
 
 ## 11. What This Does NOT Cover
 
-- **Async client:** Deferred. Add `AsyncValt` when a consumer needs it.
-- **Auto-retry:** Deferred. Callers handle retry for v1.
+- **Async client:** Deferred. Add `AsyncValt` when a consumer needs it. Models and exceptions are already transport-agnostic.
+- **Durable retry queue:** bloon implements its own push queue in SQLite. The SDK is online-only. Optional in-process transient retries (429, 5xx, connection failures with exponential backoff) are a near-term addition via a `retries=3` constructor parameter.
 - **Webhook/event subscriptions:** Not in scope for sync SDK.
 - **Admin/billing SDK methods:** Not needed by tool consumers. Dashboard-only.
 - **Code generation:** Not justified for 5 endpoints and a solo maintainer.
-- **Offline queue:** bloon implements its own push queue in SQLite. The SDK is online-only.
+- **OpenAPI spec:** Not worth maintaining for 5 endpoints. If a second SDK appears, promote to first-class artifact and use it as the source of truth for types and contract tests.
