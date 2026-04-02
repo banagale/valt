@@ -3,9 +3,10 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from passlib.hash import bcrypt
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +38,39 @@ def _slugify(name: str) -> str:
     return slug or "tenant"
 
 
+def _set_session_cookie(response: Response, token: str) -> None:
+    """Set the authenticated session cookie."""
+    settings = get_settings()
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=settings.SESSION_COOKIE_SECURE,
+        max_age=settings.JWT_TOKEN_EXPIRE_HOURS * 3600,
+        path="/",
+    )
+
+
+async def require_same_origin(request: Request) -> None:
+    """CSRF protection for cookie-authenticated mutation routes."""
+    settings = get_settings()
+    trusted = {
+        f"{request.url.scheme}://{request.url.netloc}",
+        *[o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()],
+    }
+
+    origin = request.headers.get("Origin")
+    if origin is None:
+        referer = request.headers.get("Referer")
+        if referer:
+            parsed = urlparse(referer)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+
+    if origin is None or origin not in trusted:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed")
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -45,6 +79,7 @@ def _slugify(name: str) -> str:
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 async def register(
     body: RegisterRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
     """Register a new user account and create their tenant."""
@@ -80,8 +115,9 @@ async def register(
 
     logger.info("Registered user=%s tenant=%s", user.id, tenant.id)
 
-    # Return JWT
+    # Return JWT + set session cookie
     token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    _set_session_cookie(response, token)
     return LoginResponse(access_token=token)
 
 
@@ -126,16 +162,7 @@ async def login(
 
     token = create_access_token(user_id=user.id, tenant_id=tenant.id)
 
-    # Set httponly cookie
-    settings = get_settings()
-    response.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=settings.JWT_TOKEN_EXPIRE_HOURS * 3600,
-        path="/",
-    )
+    _set_session_cookie(response, token)
 
     logger.info("User logged in: user=%s tenant=%s", user.id, tenant.id)
 
@@ -150,6 +177,7 @@ async def login(
 @router.post("/api-keys", status_code=status.HTTP_201_CREATED, response_model=ApiKeyCreated)
 async def create_api_key(
     body: ApiKeyCreate,
+    _csrf: None = Depends(require_same_origin),
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreated:
@@ -215,6 +243,7 @@ async def list_api_keys(
 @router.delete("/api-keys/{key_uuid}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_api_key(
     key_uuid: UUID,
+    _csrf: None = Depends(require_same_origin),
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> None:

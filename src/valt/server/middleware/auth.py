@@ -89,7 +89,7 @@ async def get_api_key_auth(
         .where(ApiKey.id == api_key.id)
         .values(last_used_at=datetime.now(UTC))
     )
-    await db.commit()
+    await db.flush()
 
     logger.info("Authenticated API key_id=%s for tenant=%s", key_id, api_key.tenant_id)
 

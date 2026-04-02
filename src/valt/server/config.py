@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     LOG_FORMAT: str = "text"
     JWT_TOKEN_EXPIRE_HOURS: int = 24
     JWT_ALGORITHM: str = "HS256"
+    SESSION_COOKIE_SECURE: bool = True
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
     SENTRY_DSN: str = ""
