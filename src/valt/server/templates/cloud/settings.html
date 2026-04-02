@@ -8,6 +8,53 @@
 
     <h1 class="h4 mb-4 vlt-page-title">Settings</h1>
 
+    <!-- Onboarding panel: shown only when no API keys exist -->
+    {% if not api_keys %}
+    <section class="vlt-section mb-4" id="vlt-onboarding">
+      <div class="card border-primary">
+        <div class="card-header bg-primary text-white">
+          <strong>Get started with Valt</strong>
+        </div>
+        <div class="card-body">
+          <p class="text-muted small mb-3">
+            Follow these steps to connect your first device.
+          </p>
+
+          <ol class="vlt-onboarding-steps ps-3 mb-0">
+            <li class="mb-3">
+              <strong>Create an API key</strong>
+              <p class="text-muted small mb-2">
+                Use the form below to create a key. Give it a name that identifies the device or tool (e.g. "MacBook Pro").
+              </p>
+            </li>
+
+            <li class="mb-3">
+              <strong>Install the CLI</strong>
+              <pre class="vlt-code-block bg-light p-2 rounded small mb-0"><code>pip install valt</code></pre>
+            </li>
+
+            <li class="mb-3">
+              <strong>Configure your connection</strong>
+              <pre class="vlt-code-block bg-light p-2 rounded small mb-0"><code>valt init</code></pre>
+              <p class="text-muted small mt-1 mb-0">
+                Enter your server URL and paste the API key when prompted.
+              </p>
+            </li>
+
+            <li class="mb-0">
+              <strong>Push your first entry</strong>
+              <pre class="vlt-code-block bg-light p-2 rounded small mb-0"><code>valt push --file entries.jsonl</code></pre>
+              <p class="text-muted small mt-1 mb-0">
+                Or pull to sync from the server to a new device:
+                <code>valt pull --out entries.jsonl</code>
+              </p>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+    {% endif %}
+
     <!-- Account section -->
     <section class="vlt-section mb-4">
       <h2 class="h6 vlt-section-title">Account</h2>
