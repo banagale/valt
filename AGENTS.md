@@ -1,5 +1,7 @@
 # Valt
 
+**File note:** `CLAUDE.md` is a symlink to this file (`AGENTS.md`). Always edit `AGENTS.md` directly.
+
 Valt is a generic cloud sync platform for CLI AI tools. It provides push/pull data synchronization, API key auth, schema-per-tenant isolation, and full-text search as a self-hostable backend service.
 
 ## What This Is
@@ -17,7 +19,7 @@ Valt is extracted from Contextify Cloud (`~/code/example Cloud/`), which was bui
 - **Stack:** Python 3.13+, FastAPI, PostgreSQL, Docker Compose, uv
 - **Sync protocol:** Cursor-based, idempotent, content-addressed push/pull
 - **Isolation:** Schema-per-tenant in PostgreSQL
-- **Auth:** API key (`vlt_<key_id>_<secret>`)
+- **Auth:** API key (`vlt_<key_id>_<secret>`) for sync, JWT httponly cookie for dashboard
 - **Deployment:** Docker Compose (self-hosted on home server via Tailscale, or any server)
 
 ## Design Principles
@@ -31,46 +33,129 @@ Valt is extracted from Contextify Cloud (`~/code/example Cloud/`), which was bui
 ## Core API Surface
 
 ```
-POST /api/v1/sync/push       -- push entries (generic, kind field is open string)
+POST /api/v1/sync/push       -- push entries (idempotent with idempotency_key)
 GET  /api/v1/sync/pull        -- pull entries (cursor-based, incremental)
 GET  /api/v1/sync/status      -- sync status, entry counts, device info
 GET  /api/v1/search           -- full-text search across tenant entries
-POST /api/v1/tenants          -- tenant provisioning
-POST /api/v1/auth/keys        -- API key management
+POST /api/v1/auth/register    -- user registration
+POST /api/v1/auth/login       -- login (returns JWT cookie)
+POST /api/v1/auth/api-keys    -- API key CRUD
 GET  /api/v1/health           -- health check
+POST /api/v1/billing/*        -- Stripe checkout, portal, webhook
+GET  /api/v1/account          -- account management, export, deletion
 ```
 
-## CLI Commands (planned)
+See `docs/api-reference.md` for full endpoint documentation.
+
+## CLI Commands
 
 ```
-valt push          -- push local data to server
-valt pull          -- pull remote data to local
-valt status        -- sync status
-valt init          -- configure connection to a valt server
-valt search        -- search across synced data
+valt init          -- interactive setup (server URL + API key)
+valt push          -- push entries from JSON/JSONL file
+valt pull          -- pull entries (cursor, producer/kind filters)
+valt status        -- sync status table
+valt search        -- full-text search
+```
+
+## File Structure
+
+```
+src/valt/
+  __init__.py                     # Version
+  cli.py                          # CLI entry point (Click + httpx)
+  server/
+    main.py                       # FastAPI app factory, middleware stack
+    config.py                     # Settings (env vars, LRU cached)
+    database.py                   # AsyncSession, engine setup
+    models.py                     # SQLAlchemy ORM (User, Tenant, ApiKey, etc.)
+    schemas.py                    # Pydantic request/response models
+    monitoring.py                 # Optional Sentry init
+    middleware/
+      auth.py                     # API key auth (vlt_ prefix, bcrypt)
+      jwt_auth.py                 # JWT cookie auth (dashboard, owner_id check)
+      rate_limit.py               # Token bucket rate limiter
+      request_id.py               # X-Request-ID propagation
+    routers/
+      sync.py                     # Push/pull/status (advisory lock, idempotency)
+      search.py                   # PostgreSQL FTS
+      auth.py                     # Register, login, API key management
+      billing.py                  # Stripe integration
+      account.py                  # Account settings, export, deletion
+      dashboard.py                # Dashboard endpoints
+      health.py                   # Health check
+    services/
+      tenant.py                   # Tenant provisioning
+      tenant_schema.py            # Schema name lookup + validation
+      plan_limits.py              # Plan limit enforcement (entries, producers, storage)
+      billing_config.py           # Plan definitions (free/pro tiers)
+
+alembic/versions/
+  001_initial_public_schema.py    # Users, tenants, api_keys, devices, sync tables
+  002_add_stripe_customer_id.py   # stripe_customer_id on tenants
+  003_add_response_json_to_sync_idempotency.py  # Idempotency response caching
+
+tests/
+  conftest.py                     # Test app factory, fixtures (mocked DB)
+  test_auth.py                    # Auth + JWT tests
+  test_billing.py                 # Billing config + plan limit tests
+  test_cli.py                     # CLI command tests
+  test_health.py                  # Health endpoint tests
+  test_schemas.py                 # Pydantic validation tests
+  test_search.py                  # Search endpoint tests
+  test_sync.py                    # Sync push/pull/status + idempotency tests
+
+scripts/
+  backup.sh                       # pg_dump + GPG encryption
+  restore.sh                      # GPG decrypt + pg_restore
+  deploy.sh                       # SSH deployment with health check + rollback
+  stripe_setup.py                 # Stripe product/price creation
 ```
 
 ## Development
 
 ```bash
-uv sync --extra dev
-uv run pytest
-uvx ruff check .
-uv run mypy src/valt/
+uv sync --extra dev               # Install dependencies
+uv run pytest                     # Run all tests (106 passing)
+uv run pytest -x -q               # Stop on first failure, quiet
+uv run ruff check .               # Lint (must pass)
+uv run mypy src/valt/             # Type check (strict, must pass)
 ```
 
-## Toolchain
+## Coding Conventions
 
-- **Python:** 3.13+ (required)
-- **Package manager:** uv 0.11+
-- **Linting:** ruff (blocking)
-- **Type checking:** mypy strict (blocking)
-- **Testing:** pytest
+- **SQL in routers:** Raw SQL via `sqlalchemy.text()` with f-string schema interpolation. Schema names are validated at creation (`[a-z][a-z0-9_]{0,62}`) so f-string interpolation is safe.
+- **Advisory locks:** `pg_advisory_xact_lock` with SHA-256(tenant_id) for sync push serialization.
+- **Content addressing:** Entries are deduped by (producer, source_id) + content_hash (SHA-256).
+- **Test pattern:** Mock DB sessions with `AsyncMock`, override FastAPI dependencies. Tests never require PostgreSQL.
+- **Middleware order:** Security headers (outermost) > RequestID > RateLimit > CORS (innermost).
 
-## Related
+## Task Management
+
+This project uses bloon for task tracking. Project prefix: `vl`.
+
+```bash
+bloon list -p valt                # List open tasks
+bloon ready -p valt               # Tasks ready to work on
+bloon add "title" -p valt         # Create a task
+bloon done vl-<id>                # Mark complete
+bloon show vl-<id>                # View task details
+```
+
+AI session commands: `/start` (orient), `/execute vl-<id>` (drive task), `/wrap` (end session).
+
+## Documentation
+
+| Document | Path | Description |
+|----------|------|-------------|
+| API Reference | `docs/api-reference.md` | Full endpoint docs with examples |
+| Design Spec | `docs/design-spec.md` | Original architecture decisions |
+| Platform Vision | `docs/platform-vision.md` | Why valt exists, product direction |
+| Bloon Migration | `docs/bloon-migration.md` | First customer requirements |
+| Deployment | `docs/deployment.md` | Docker Compose, homeserver setup |
+| Progress | `progress.md` | Implementation status (27 steps complete) |
+
+## Related Projects
 
 - **Contextify Cloud:** `~/code/example Cloud/` (the source codebase)
-- **Platform vision:** `docs/platform-vision.md` (original design intent)
-- **Extraction plan:** `docs/extraction-plan.md` (what to extract and how)
-- **Bloon migration:** `docs/bloon-migration.md` (first customer requirements)
+- **Bloon:** `~/code/example` (first customer, task management CLI)
 - **Domain:** valt.example.com (not yet registered)

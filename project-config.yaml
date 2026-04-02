@@ -1,6 +1,11 @@
+schema_version: 1
+repo: valt
+description: Generic cloud sync platform for CLI AI tools
+canonical_branch: main
+remote: origin
+
 project:
   name: valt
-  description: Generic cloud sync platform for CLI AI tools
   type: python-cli
   python_version: "3.13"
   package_manager: uv
@@ -8,11 +13,6 @@ project:
 bloon:
   project: valt
   prefix: vl
-
-repo:
-  owner: banagale
-  name: valt
-  visibility: private
 
 colors:
   primary: "#4A90D9"
