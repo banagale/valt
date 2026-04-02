@@ -17,6 +17,7 @@ from valt.server.schemas import (
     SyncPushResponse,
     SyncStatusResponse,
 )
+from valt.server.services.plan_limits import check_push_limits
 from valt.server.services.tenant_schema import get_tenant_schema
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,9 @@ async def sync_push(
 
     # --- Resolve tenant schema ---
     schema = await get_tenant_schema(db, auth.tenant_id)
+
+    # --- Check plan limits before acquiring lock ---
+    await check_push_limits(db, auth.tenant_id, schema, len(entries))
 
     # --- Acquire advisory lock for this tenant ---
     lock_id = _advisory_lock_id(auth.tenant_id)

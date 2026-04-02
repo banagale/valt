@@ -3,16 +3,18 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
 import valt
 from valt.server.config import get_settings
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
-from valt.server.routers import auth, health, search, sync
+from valt.server.routers import auth, billing, dashboard, health, search, sync
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +78,13 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(search.router)
+    app.include_router(billing.router)
+    app.include_router(dashboard.router)
+
+    # Static files (dashboard CSS, etc.)
+    _static_dir = Path(__file__).parent / "static"
+    _static_dir.mkdir(exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
 
     return app
 

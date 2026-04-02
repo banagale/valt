@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}Valt{% endblock %}</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+        integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH"
+        crossorigin="anonymous" />
+  <link rel="stylesheet" href="/static/dashboard.css" />
+</head>
+<body class="vlt-body">
+
+  <nav class="navbar navbar-expand-lg vlt-navbar">
+    <div class="container-fluid">
+      <a class="navbar-brand vlt-brand" href="/cloud/settings">Valt</a>
+      <button class="navbar-toggler" type="button"
+              data-bs-toggle="collapse" data-bs-target="#vltNavbar"
+              aria-controls="vltNavbar" aria-expanded="false"
+              aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <div class="collapse navbar-collapse" id="vltNavbar">
+        <ul class="navbar-nav ms-auto mb-2 mb-lg-0 align-items-lg-center gap-lg-1">
+          <li class="nav-item">
+            <a class="nav-link {% if request.url.path == '/cloud/settings' %}active{% endif %}"
+               href="/cloud/settings">Settings</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.url.path == '/cloud/billing' %}active{% endif %}"
+               href="/cloud/billing">Billing</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link {% if request.url.path == '/cloud/sync' %}active{% endif %}"
+               href="/cloud/sync">Sync Status</a>
+          </li>
+          <li class="nav-item ms-lg-2">
+            <form method="post" action="/cloud/logout" class="d-inline">
+              <button type="submit" class="btn btn-outline-secondary btn-sm vlt-logout-btn">
+                Log out
+              </button>
+            </form>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </nav>
+
+  <main class="container vlt-main py-4">
+    {% block content %}{% endblock %}
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+          integrity="sha384-YvpcrYf0tY3lHB60NNkmXc4s9bIOgUxi8T/jzmFuFykkHFhRdaEiSNEAmQgCc0I9"
+          crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.12/dist/htmx.min.js"
+          integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrZMoA5vRzZfSaVS6/8QQFRyZAqmFLI"
+          crossorigin="anonymous"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -73,6 +73,7 @@ class Tenant(TimestampMixin, Base):
     schema_name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
     plan: Mapped[str] = mapped_column(String(50), server_default=text("'free'"), nullable=False)
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
     entry_count: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
     storage_bytes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), nullable=False)

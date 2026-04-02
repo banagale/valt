@@ -1,0 +1,24 @@
+{% if key %}
+<tr id="vlt-key-row-{{ key.id }}">
+  <td>{{ key.name }}</td>
+  <td><code class="vlt-key-id">{{ key.key_id }}</code></td>
+  <td class="text-muted small">{{ key.created_at.strftime('%Y-%m-%d') }}</td>
+  <td class="text-muted small">
+    {% if key.last_used_at %}
+      {{ key.last_used_at.strftime('%Y-%m-%d') }}
+    {% else %}
+      Never
+    {% endif %}
+  </td>
+  <td class="text-end">
+    <button class="btn btn-outline-danger btn-sm vlt-revoke-btn"
+            hx-delete="/cloud/settings/api-keys/{{ key.id }}"
+            hx-target="#vlt-api-keys-section"
+            hx-swap="innerHTML"
+            hx-confirm="Revoke key '{{ key.name }}'? This cannot be undone."
+            type="button">
+      Revoke
+    </button>
+  </td>
+</tr>
+{% endif %}

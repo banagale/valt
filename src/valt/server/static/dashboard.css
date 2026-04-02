@@ -1,0 +1,131 @@
+/* Valt Dashboard - vlt- namespace */
+
+/* Layout */
+.vlt-body {
+  background-color: #f8f9fa;
+  min-height: 100vh;
+}
+
+.vlt-main {
+  max-width: 960px;
+}
+
+/* Navbar */
+.vlt-navbar {
+  background-color: #fff;
+  border-bottom: 1px solid #e9ecef;
+  padding: 0.5rem 1.25rem;
+}
+
+.vlt-brand {
+  font-weight: 700;
+  font-size: 1.1rem;
+  letter-spacing: -0.02em;
+  color: #0d6efd;
+}
+
+.vlt-logout-btn {
+  font-size: 0.8rem;
+}
+
+/* Auth cards */
+.vlt-auth-card {
+  border: 1px solid #dee2e6;
+  border-radius: 0.5rem;
+}
+
+.vlt-auth-title {
+  font-weight: 600;
+  color: #212529;
+}
+
+/* Page title */
+.vlt-page-title {
+  font-weight: 600;
+  color: #212529;
+  border-bottom: 1px solid #e9ecef;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+
+/* Sections */
+.vlt-section-title {
+  font-weight: 600;
+  color: #495057;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.7rem;
+  margin-bottom: 0.5rem;
+}
+
+/* API keys */
+.vlt-keys-table th {
+  font-weight: 500;
+  color: #6c757d;
+  font-size: 0.8rem;
+}
+
+.vlt-key-id {
+  font-size: 0.8rem;
+  color: #495057;
+}
+
+.vlt-key-display {
+  font-size: 0.8rem;
+}
+
+.vlt-create-key-form input {
+  max-width: 300px;
+}
+
+.vlt-new-key-alert {
+  font-size: 0.875rem;
+}
+
+.vlt-revoke-btn {
+  font-size: 0.75rem;
+  padding: 0.15rem 0.5rem;
+}
+
+/* Stat cards */
+.vlt-stat-card .vlt-stat-value {
+  font-size: 1.8rem;
+  font-weight: 600;
+  line-height: 1;
+  color: #212529;
+}
+
+/* Plan badge */
+.vlt-plan-badge {
+  font-size: 0.8rem;
+}
+
+/* Tables */
+.vlt-stats-table th,
+.vlt-plan-table th {
+  font-weight: 500;
+  font-size: 0.82rem;
+}
+
+.vlt-producer-name,
+.vlt-kind-name,
+.vlt-device-id {
+  font-size: 0.82rem;
+  color: #495057;
+}
+
+/* Links */
+.vlt-link {
+  color: #0d6efd;
+  text-decoration: none;
+}
+
+.vlt-link:hover {
+  text-decoration: underline;
+}
+
+/* Primary button */
+.vlt-btn-primary {
+  background-color: #0d6efd;
+  border-color: #0d6efd;
+}

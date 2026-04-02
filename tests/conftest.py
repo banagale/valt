@@ -33,7 +33,7 @@ def create_test_app() -> FastAPI:
 
     import valt
     from valt.server.middleware.request_id import RequestIDMiddleware
-    from valt.server.routers import auth, health, search, sync
+    from valt.server.routers import auth, billing, health, search, sync
 
     _configure_test_env()
     settings = get_settings()
@@ -73,6 +73,7 @@ def create_test_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(sync.router)
     app.include_router(search.router)
+    app.include_router(billing.router)
 
     return app
 

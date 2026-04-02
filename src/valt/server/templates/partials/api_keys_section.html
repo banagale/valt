@@ -1,0 +1,57 @@
+{% if new_key %}
+<div class="alert alert-success vlt-new-key-alert" role="alert">
+  <strong>Key created:</strong> {{ new_key.name }}<br />
+  <span class="text-muted small">Copy your key now. It will not be shown again.</span>
+  <div class="input-group mt-2">
+    <input type="text" class="form-control form-control-sm font-monospace vlt-key-display"
+           id="vlt-new-key-value" value="{{ new_key.full_key }}" readonly />
+    <button class="btn btn-outline-secondary btn-sm"
+            onclick="navigator.clipboard.writeText(document.getElementById('vlt-new-key-value').value)"
+            type="button">
+      Copy
+    </button>
+  </div>
+</div>
+{% endif %}
+
+<table class="table table-sm vlt-keys-table" id="vlt-api-keys-table">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Key ID</th>
+      <th>Created</th>
+      <th>Last used</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for key in api_keys %}
+    <tr id="vlt-key-row-{{ key.id }}">
+      <td>{{ key.name }}</td>
+      <td><code class="vlt-key-id">{{ key.key_id }}</code></td>
+      <td class="text-muted small">{{ key.created_at.strftime('%Y-%m-%d') }}</td>
+      <td class="text-muted small">
+        {% if key.last_used_at %}
+          {{ key.last_used_at.strftime('%Y-%m-%d') }}
+        {% else %}
+          Never
+        {% endif %}
+      </td>
+      <td class="text-end">
+        <button class="btn btn-outline-danger btn-sm vlt-revoke-btn"
+                hx-delete="/cloud/settings/api-keys/{{ key.id }}"
+                hx-target="#vlt-api-keys-section"
+                hx-swap="innerHTML"
+                hx-confirm="Revoke key '{{ key.name }}'? This cannot be undone."
+                type="button">
+          Revoke
+        </button>
+      </td>
+    </tr>
+    {% else %}
+    <tr>
+      <td colspan="5" class="text-muted text-center py-3">No API keys yet.</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>

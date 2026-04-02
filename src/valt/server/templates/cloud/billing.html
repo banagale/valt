@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+
+{% block title %}Billing - Valt{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col-12 col-lg-8">
+
+    <h1 class="h4 mb-4 vlt-page-title">Billing</h1>
+
+    {% if self_hosted %}
+    <div class="alert alert-info vlt-self-hosted-notice" role="alert">
+      You are running Valt in self-hosted mode. No billing or subscription is required.
+    </div>
+
+    {% else %}
+
+    <!-- Current plan -->
+    <section class="vlt-section mb-4">
+      <h2 class="h6 vlt-section-title">Current Plan</h2>
+      <div class="card">
+        <div class="card-body d-flex align-items-center justify-content-between">
+          <div>
+            <span class="vlt-plan-badge badge {% if plan == 'pro' %}bg-primary{% else %}bg-secondary{% endif %} me-2">
+              {{ plan | capitalize }}
+            </span>
+            {% if plan == 'pro' %}
+            <span class="text-muted small">You have access to all Pro features.</span>
+            {% else %}
+            <span class="text-muted small">Free plan with limited sync.</span>
+            {% endif %}
+          </div>
+          {% if plan == 'pro' and stripe_enabled %}
+          <a href="/api/v1/billing/portal" class="btn btn-outline-secondary btn-sm">
+            Manage subscription
+          </a>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <!-- Plan comparison -->
+    <section class="vlt-section mb-4">
+      <h2 class="h6 vlt-section-title">Plans</h2>
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-bordered mb-0 vlt-plan-table">
+            <thead class="table-light">
+              <tr>
+                <th>Feature</th>
+                <th class="text-center">Free</th>
+                <th class="text-center">Pro</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Sync entries</td>
+                <td class="text-center text-muted">10,000</td>
+                <td class="text-center">Unlimited</td>
+              </tr>
+              <tr>
+                <td>Devices</td>
+                <td class="text-center text-muted">2</td>
+                <td class="text-center">Unlimited</td>
+              </tr>
+              <tr>
+                <td>API keys</td>
+                <td class="text-center text-muted">3</td>
+                <td class="text-center">Unlimited</td>
+              </tr>
+              <tr>
+                <td>Priority support</td>
+                <td class="text-center text-muted">-</td>
+                <td class="text-center">Yes</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Upgrade CTA -->
+    {% if plan != 'pro' %}
+    <section class="vlt-section mb-4">
+      {% if stripe_enabled %}
+      <a href="/api/v1/billing/checkout" class="btn btn-primary vlt-btn-primary">
+        Upgrade to Pro
+      </a>
+      {% else %}
+      <p class="text-muted small">Billing is not configured on this server.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% endif %}
+
+  </div>
+</div>
+{% endblock %}

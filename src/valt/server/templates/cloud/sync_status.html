@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+
+{% block title %}Sync Status - Valt{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col-12 col-lg-10">
+
+    <h1 class="h4 mb-4 vlt-page-title">Sync Status</h1>
+
+    <!-- Summary cards -->
+    <section class="vlt-section mb-4">
+      <div class="row g-3">
+        <div class="col-6 col-md-3">
+          <div class="card text-center vlt-stat-card">
+            <div class="card-body py-3">
+              <div class="vlt-stat-value display-6">{{ sync_stats.total_entries }}</div>
+              <div class="text-muted small">Total entries</div>
+            </div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="card text-center vlt-stat-card">
+            <div class="card-body py-3">
+              <div class="vlt-stat-value display-6">{{ sync_stats.highest_change_seq }}</div>
+              <div class="text-muted small">Highest change seq</div>
+            </div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="card text-center vlt-stat-card">
+            <div class="card-body py-3">
+              <div class="vlt-stat-value display-6">{{ sync_stats.entries_by_producer | length }}</div>
+              <div class="text-muted small">Producers</div>
+            </div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="card text-center vlt-stat-card">
+            <div class="card-body py-3">
+              <div class="vlt-stat-value display-6">{{ devices | length }}</div>
+              <div class="text-muted small">Devices</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="row g-4">
+
+      <!-- Entries by producer -->
+      <div class="col-12 col-md-6">
+        <section class="vlt-section">
+          <h2 class="h6 vlt-section-title">Entries by Producer</h2>
+          <div class="card">
+            <div class="table-responsive">
+              <table class="table table-sm mb-0 vlt-stats-table">
+                <thead class="table-light">
+                  <tr>
+                    <th>Producer</th>
+                    <th class="text-end">Count</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for producer, count in sync_stats.entries_by_producer.items() %}
+                  <tr>
+                    <td><code class="vlt-producer-name">{{ producer }}</code></td>
+                    <td class="text-end">{{ count }}</td>
+                  </tr>
+                  {% else %}
+                  <tr>
+                    <td colspan="2" class="text-muted text-center py-3">No data yet.</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Entries by kind -->
+      <div class="col-12 col-md-6">
+        <section class="vlt-section">
+          <h2 class="h6 vlt-section-title">Entries by Kind</h2>
+          <div class="card">
+            <div class="table-responsive">
+              <table class="table table-sm mb-0 vlt-stats-table">
+                <thead class="table-light">
+                  <tr>
+                    <th>Kind</th>
+                    <th class="text-end">Count</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for kind, count in sync_stats.entries_by_kind.items() %}
+                  <tr>
+                    <td><code class="vlt-kind-name">{{ kind }}</code></td>
+                    <td class="text-end">{{ count }}</td>
+                  </tr>
+                  {% else %}
+                  <tr>
+                    <td colspan="2" class="text-muted text-center py-3">No data yet.</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+
+    <!-- Devices -->
+    <section class="vlt-section mt-4">
+      <h2 class="h6 vlt-section-title">Devices</h2>
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-sm mb-0 vlt-stats-table">
+            <thead class="table-light">
+              <tr>
+                <th>Name</th>
+                <th>Device ID</th>
+                <th>Last seen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for device in devices %}
+              <tr>
+                <td>{{ device.name }}</td>
+                <td><code class="vlt-device-id">{{ device.device_id }}</code></td>
+                <td class="text-muted small">
+                  {% if device.last_seen_at %}
+                    {{ device.last_seen_at.strftime('%Y-%m-%d %H:%M') }}
+                  {% else %}
+                    Never
+                  {% endif %}
+                </td>
+              </tr>
+              {% else %}
+              <tr>
+                <td colspan="3" class="text-muted text-center py-3">No devices connected yet.</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+{% endblock %}

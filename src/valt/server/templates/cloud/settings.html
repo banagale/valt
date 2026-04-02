@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Settings - Valt{% endblock %}
+
+{% block content %}
+<div class="row">
+  <div class="col-12 col-lg-8">
+
+    <h1 class="h4 mb-4 vlt-page-title">Settings</h1>
+
+    <!-- Account section -->
+    <section class="vlt-section mb-4">
+      <h2 class="h6 vlt-section-title">Account</h2>
+      <div class="card">
+        <div class="card-body">
+          <dl class="row mb-0">
+            <dt class="col-sm-3">Email</dt>
+            <dd class="col-sm-9 mb-0">{{ current_user.email }}</dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- API Keys section -->
+    <section class="vlt-section mb-4">
+      <h2 class="h6 vlt-section-title">API Keys</h2>
+      <div class="card">
+        <div class="card-body">
+          <p class="text-muted small mb-3">
+            API keys authenticate your devices and CLI tools. Keep them secret.
+          </p>
+
+          <!-- Create key form -->
+          <form hx-post="/cloud/settings/api-keys"
+                hx-target="#vlt-api-keys-section"
+                hx-swap="innerHTML"
+                hx-on::after-request="this.reset()"
+                class="d-flex gap-2 mb-4 vlt-create-key-form">
+            <input type="text" class="form-control form-control-sm"
+                   name="name" placeholder="Key name (e.g. MacBook Pro)"
+                   maxlength="255" required />
+            <button type="submit" class="btn btn-primary btn-sm text-nowrap vlt-btn-primary">
+              Create key
+            </button>
+          </form>
+
+          <!-- Keys list (htmx target) -->
+          <div id="vlt-api-keys-section">
+            {% include "partials/api_keys_section.html" %}
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+</div>
+{% endblock %}

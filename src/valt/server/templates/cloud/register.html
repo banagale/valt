@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Register - Valt{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-12 col-sm-10 col-md-6 col-lg-4">
+    <div class="vlt-auth-card card shadow-sm mt-5">
+      <div class="card-body p-4">
+        <h1 class="h4 mb-4 text-center vlt-auth-title">Create your account</h1>
+
+        {% if error %}
+        <div class="alert alert-danger py-2" role="alert">
+          {{ error }}
+        </div>
+        {% endif %}
+
+        <form method="post" action="/cloud/register" novalidate>
+          <div class="mb-3">
+            <label for="email" class="form-label">Email address</label>
+            <input type="email" class="form-control" id="email" name="email"
+                   autocomplete="email" required autofocus />
+          </div>
+          <div class="mb-3">
+            <label for="password" class="form-label">Password</label>
+            <input type="password" class="form-control" id="password" name="password"
+                   autocomplete="new-password" required
+                   minlength="8" />
+            <div class="form-text">At least 8 characters.</div>
+          </div>
+          <div class="mb-3">
+            <label for="confirm_password" class="form-label">Confirm password</label>
+            <input type="password" class="form-control" id="confirm_password"
+                   name="confirm_password" autocomplete="new-password" required />
+          </div>
+          <div class="d-grid mt-4">
+            <button type="submit" class="btn btn-primary vlt-btn-primary">
+              Create account
+            </button>
+          </div>
+        </form>
+
+        <p class="text-center mt-3 mb-0 small text-muted">
+          Already have an account?
+          <a href="/cloud/login" class="vlt-link">Log in</a>
+        </p>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
