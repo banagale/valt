@@ -19,8 +19,15 @@ async def check_push_limits(
     tenant_id: str,
     schema_name: str,
     entry_count: int,
+    batch_producers: set[str] | None = None,
 ) -> None:
-    """Check if a push would exceed plan limits. Raises 402 if over limit."""
+    """Check if a push would exceed plan limits. Raises 402 if over limit.
+
+    Args:
+        batch_producers: Set of producer names in the current push batch.
+            Used to check whether the push introduces *new* producers.
+            If None, any push at the producer limit is rejected.
+    """
     result = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
     tenant = result.scalar_one_or_none()
 
@@ -51,21 +58,24 @@ async def check_push_limits(
             },
         )
 
-    # Check distinct producer count
+    # Check distinct producer count - only reject if the batch introduces NEW producers
     producer_result = await db.execute(
         text(
-            f"SELECT COUNT(DISTINCT producer) FROM {schema_name}.entries "
+            f"SELECT DISTINCT producer FROM {schema_name}.entries "
             f"WHERE is_deleted = false"
         )
     )
-    current_producers = producer_result.scalar() or 0
+    existing_producers = {row[0] for row in producer_result.all()}
 
-    if current_producers >= limits.max_producers:
-        # Check if the push introduces new producers beyond the limit
+    new_producers = (batch_producers or set()) - existing_producers
+    total_after_push = len(existing_producers) + len(new_producers)
+
+    if total_after_push > limits.max_producers:
         logger.warning(
-            "Plan limit exceeded: tenant=%s limit=producers current=%d max=%d",
+            "Plan limit exceeded: tenant=%s limit=producers current=%d new=%d max=%d",
             tenant_id,
-            current_producers,
+            len(existing_producers),
+            len(new_producers),
             limits.max_producers,
         )
         raise HTTPException(
@@ -73,7 +83,7 @@ async def check_push_limits(
             detail={
                 "error": "plan_limit_exceeded",
                 "limit": "producers",
-                "current": current_producers,
+                "current": len(existing_producers),
                 "max": limits.max_producers,
             },
         )

@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from valt.server.database import get_db
 from valt.server.middleware.auth import AuthContext, get_api_key_auth
+from valt.server.models import SyncIdempotency
 from valt.server.schemas import (
     SyncEntryOut,
     SyncPullResponse,
@@ -42,6 +44,16 @@ def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def _request_hash(body: SyncPushRequest) -> str:
+    """Compute a deterministic SHA-256 hash of the push request body."""
+    canonical = json.dumps(
+        [e.model_dump(mode="json") for e in body.entries],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # POST /push
 # ---------------------------------------------------------------------------
@@ -70,6 +82,33 @@ async def sync_push(
     if len(entries) == 0:
         return SyncPushResponse(created=0, updated=0, skipped=0, deleted=0)
 
+    # --- Idempotency check ---
+    req_hash: str | None = None
+    if body.idempotency_key:
+        req_hash = _request_hash(body)
+        existing_idem = await db.execute(
+            select(SyncIdempotency).where(
+                SyncIdempotency.tenant_id == auth.tenant_id,
+                SyncIdempotency.key_id == auth.key_id,
+                SyncIdempotency.idempotency_key == body.idempotency_key,
+            )
+        )
+        idem_row = existing_idem.scalar_one_or_none()
+        if idem_row is not None:
+            if idem_row.request_hash == req_hash:
+                # Replay: return the stored response
+                stored = idem_row.response_json or {}
+                return SyncPushResponse(
+                    created=stored.get("created", 0),
+                    updated=stored.get("updated", 0),
+                    skipped=stored.get("skipped", 0),
+                    deleted=stored.get("deleted", 0),
+                )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Idempotency key reused with different request body",
+            )
+
     # --- Validate individual entries ---
     seen_pairs: set[tuple[str, str]] = set()
     for i, entry in enumerate(entries):
@@ -97,7 +136,8 @@ async def sync_push(
     schema = await get_tenant_schema(db, auth.tenant_id)
 
     # --- Check plan limits before acquiring lock ---
-    await check_push_limits(db, auth.tenant_id, schema, len(entries))
+    batch_producers = {e.producer for e in entries}
+    await check_push_limits(db, auth.tenant_id, schema, len(entries), batch_producers)
 
     # --- Acquire advisory lock for this tenant ---
     lock_id = _advisory_lock_id(auth.tenant_id)
@@ -222,6 +262,22 @@ async def sync_push(
         },
     )
 
+    # --- Record idempotency key before commit ---
+    response_data = {
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "deleted": deleted,
+    }
+    if body.idempotency_key and req_hash:
+        db.add(SyncIdempotency(
+            tenant_id=auth.tenant_id,
+            key_id=auth.key_id,
+            idempotency_key=body.idempotency_key,
+            request_hash=req_hash,
+            response_json=response_data,
+        ))
+
     await db.commit()
 
     logger.info(
@@ -233,12 +289,7 @@ async def sync_push(
         deleted,
     )
 
-    return SyncPushResponse(
-        created=created,
-        updated=updated,
-        skipped=skipped,
-        deleted=deleted,
-    )
+    return SyncPushResponse(**response_data)
 
 
 # ---------------------------------------------------------------------------

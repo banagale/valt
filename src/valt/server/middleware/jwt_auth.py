@@ -87,7 +87,7 @@ async def get_current_user(
             detail="User not found or inactive",
         )
 
-    # Verify tenant exists and is active
+    # Verify tenant exists, is active, and belongs to this user
     result = await db.execute(
         select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active.is_(True))
     )
@@ -97,6 +97,18 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Tenant not found or inactive",
+        )
+
+    if tenant.owner_id != user_id:
+        logger.warning(
+            "JWT tenant ownership mismatch: user=%s tenant=%s owner=%s",
+            user_id,
+            tenant_id,
+            tenant.owner_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized for this tenant",
         )
 
     return CurrentUser(

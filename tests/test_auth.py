@@ -261,3 +261,72 @@ def test_decode_token_signed_with_wrong_key_raises() -> None:
 
     with pytest.raises(JWTError):
         decode_access_token(token)
+
+
+# ---------------------------------------------------------------------------
+# JWT tenant ownership verification
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_jwt_auth_rejects_tenant_not_owned_by_user() -> None:
+    """get_current_user returns 403 when the tenant's owner_id doesn't match the JWT user."""
+    from httpx import ASGITransport
+    from httpx import AsyncClient as TestClient
+
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+
+    # Create test app first so settings are configured
+    test_app = create_test_app()
+
+    # Now create token with the test settings
+    token = create_access_token(user_id="user-1", tenant_id="tenant-1")
+
+    # Mock user lookup (user exists, active)
+    mock_user = MagicMock()
+    mock_user.id = "user-1"
+    mock_user.email = "user1@example.com"
+    mock_user.is_active = True
+
+    # Mock tenant lookup (tenant exists but owned by different user)
+    mock_tenant = MagicMock()
+    mock_tenant.id = "tenant-1"
+    mock_tenant.owner_id = "user-OTHER"  # Different owner!
+    mock_tenant.is_active = True
+
+    call_count = 0
+
+    mock_session = AsyncMock()
+
+    async def mock_execute(*args, **kwargs):
+        nonlocal call_count
+        result = MagicMock()
+        if call_count == 0:
+            # First call: select(User)
+            result.scalar_one_or_none.return_value = mock_user
+        else:
+            # Second call: select(Tenant)
+            result.scalar_one_or_none.return_value = mock_tenant
+        call_count += 1
+        return result
+
+    mock_session.execute = mock_execute
+
+    async def override_get_db():
+        nonlocal call_count
+        call_count = 0
+        yield mock_session
+
+    test_app.dependency_overrides[get_db] = override_get_db
+
+    # Hit an endpoint that uses get_current_user (api-keys list)
+    async with TestClient(
+        transport=ASGITransport(app=test_app),
+        base_url="http://testserver",
+    ) as ac:
+        ac.cookies.set("valt_session", token)
+        response = await ac.get("/api/v1/auth/api-keys")
+
+    assert response.status_code == 403
+    assert "Not authorized" in response.json()["detail"]

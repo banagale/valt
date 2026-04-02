@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -292,3 +294,166 @@ async def test_status_returns_expected_schema() -> None:
     """GET /api/v1/sync/status returns the expected response schema."""
     # Requires a running PostgreSQL instance with an initialised tenant schema.
     pass
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/sync/push - idempotency
+# ---------------------------------------------------------------------------
+
+
+def _build_idempotency_app(
+    *,
+    existing_idem_row=None,
+) -> FastAPI:
+    """Return a test app with mock DB that supports idempotency checks.
+
+    Args:
+        existing_idem_row: If set, the ORM select for SyncIdempotency returns this object.
+            If None, returns None (no prior idempotency record).
+    """
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    test_app = create_test_app()
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    mock_session = AsyncMock()
+
+    # Default mock result handles most queries
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = "tenant_test"
+    mock_result.scalar.return_value = 0
+    mock_result.mappings.return_value.all.return_value = []
+    mock_result.mappings.return_value.first.return_value = None
+    mock_result.mappings.return_value.one.return_value = {
+        "entry_count": 0,
+        "storage_bytes": 0,
+    }
+
+    # Track whether idempotency query has been handled
+    idempotency_handled = False
+
+    async def mock_execute(*args, **kwargs):
+        nonlocal idempotency_handled
+        query = args[0] if args else None
+
+        # Detect idempotency query: it's the only ORM Select query
+        # before get_tenant_schema when idempotency_key is provided
+        try:
+            query_str = str(query)
+            if "sync_idempotency" in query_str and not idempotency_handled:
+                idempotency_handled = True
+                result = MagicMock()
+                result.scalar_one_or_none.return_value = existing_idem_row
+                return result
+        except Exception:
+            pass
+
+        return mock_result
+
+    mock_session.execute = mock_execute
+    mock_session.add = MagicMock()
+
+    async def mock_get_db():
+        nonlocal idempotency_handled
+        idempotency_handled = False
+        yield mock_session
+
+    # Patch check_push_limits to no-op (avoids complex Tenant object mocking)
+    async def mock_check_push_limits(db, tenant_id, schema_name, entry_count, batch_producers=None):
+        pass
+
+    test_app.dependency_overrides[get_api_key_auth] = mock_auth
+    test_app.dependency_overrides[get_db] = mock_get_db
+
+    # Patch check_push_limits at module level
+    import valt.server.routers.sync as sync_mod
+
+    sync_mod._original_check_push_limits = sync_mod.check_push_limits
+    sync_mod.check_push_limits = mock_check_push_limits
+
+    return test_app
+
+
+def _compute_request_hash(entries: list[dict]) -> str:
+    """Compute the same request hash as the server does."""
+    from valt.server.schemas import SyncEntryIn
+
+    canonical = json.dumps(
+        [SyncEntryIn(**e).model_dump(mode="json") for e in entries],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_push_idempotency_replay_returns_stored_response() -> None:
+    """Replaying a push with the same idempotency key and body returns the stored response."""
+    entries = [_make_entry()]
+    req_hash = _compute_request_hash(entries)
+
+    # Simulate an existing idempotency record
+    stored_row = MagicMock()
+    stored_row.request_hash = req_hash
+    stored_row.response_json = {"created": 1, "updated": 0, "skipped": 0, "deleted": 0}
+
+    app = _build_idempotency_app(existing_idem_row=stored_row)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        response = await ac.post(
+            "/api/v1/sync/push",
+            json={"entries": entries, "idempotency_key": "test-key-1"},
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["created"] == 1
+    assert data["updated"] == 0
+
+
+@pytest.mark.asyncio
+async def test_push_idempotency_conflict_on_different_body() -> None:
+    """Reusing an idempotency key with a different body returns 409."""
+    entries = [_make_entry()]
+
+    # Stored row has a different hash
+    stored_row = MagicMock()
+    stored_row.request_hash = "different_hash_value"
+    stored_row.response_json = {"created": 1, "updated": 0, "skipped": 0, "deleted": 0}
+
+    app = _build_idempotency_app(existing_idem_row=stored_row)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        response = await ac.post(
+            "/api/v1/sync/push",
+            json={"entries": entries, "idempotency_key": "test-key-1"},
+        )
+
+    assert response.status_code == 409
+    assert "idempotency" in response.json()["detail"].lower()
+
+
+@pytest.mark.asyncio
+async def test_push_without_idempotency_key_proceeds_normally() -> None:
+    """Push without idempotency_key skips idempotency check and processes normally."""
+    app = _build_idempotency_app()
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        response = await ac.post(
+            "/api/v1/sync/push",
+            json={"entries": [_make_entry()]},
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["created"] == 1
