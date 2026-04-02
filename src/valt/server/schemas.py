@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, EmailStr, Field
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8)
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class ApiKeyCreate(BaseModel):
+    name: str
+
+
+class ApiKeyResponse(BaseModel):
+    id: UUID
+    key_id: str
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None = None
+
+    model_config = {"from_attributes": True}
+
+
+class ApiKeyCreated(ApiKeyResponse):
+    """Returned only on creation, includes the full key (shown once)."""
+
+    full_key: str
+
+
+# ---------------------------------------------------------------------------
+# Sync
+# ---------------------------------------------------------------------------
+
+
+class SyncEntryIn(BaseModel):
+    producer: str
+    kind: str
+    source_id: str
+    content: str
+    metadata: dict | None = None
+    schema_version: int = 1
+    is_deleted: bool = False
+
+
+class SyncPushRequest(BaseModel):
+    entries: list[SyncEntryIn]
+    idempotency_key: str | None = None
+
+
+class SyncPushResponse(BaseModel):
+    created: int
+    updated: int
+    skipped: int
+    deleted: int
+
+
+class SyncEntryOut(BaseModel):
+    id: UUID
+    change_seq: int
+    producer: str
+    kind: str
+    source_id: str
+    content: str
+    metadata: dict | None = None
+    schema_version: int
+    version: int
+    is_deleted: bool
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class SyncPullResponse(BaseModel):
+    entries: list[SyncEntryOut]
+    next_cursor: int
+    has_more: bool
+
+
+class SyncStatusResponse(BaseModel):
+    total_entries: int
+    entries_by_producer: dict
+    entries_by_kind: dict
+    highest_change_seq: int
+    devices: list
+
+
+# ---------------------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------------------
+
+
+class SearchResult(BaseModel):
+    id: UUID
+    producer: str
+    kind: str
+    source_id: str
+    content: str
+    metadata: dict | None = None
+    headline: str
+
+
+class SearchResponse(BaseModel):
+    results: list[SearchResult]
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str

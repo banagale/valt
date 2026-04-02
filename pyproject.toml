@@ -25,6 +25,7 @@ dependencies = [
     "rich>=13.0",
     "jinja2>=3.1",
     "itsdangerous>=2.2",
+    "email-validator>=2.0",
 ]
 
 [project.optional-dependencies]
@@ -53,6 +54,7 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"]  # FastAPI Depends() in function signatures is idiomatic
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
