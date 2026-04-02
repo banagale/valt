@@ -1,0 +1,24 @@
+"""Request ID injection middleware."""
+from __future__ import annotations
+
+import uuid
+
+from fastapi import Request
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
+
+REQUEST_ID_HEADER = "X-Request-ID"
+
+
+class RequestIDMiddleware(BaseHTTPMiddleware):
+    """Inject a unique request ID into each request and response.
+
+    Uses an existing X-Request-ID header if provided by the client,
+    otherwise generates a new UUID4.
+    """
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        request_id = request.headers.get(REQUEST_ID_HEADER) or str(uuid.uuid4())
+        response = await call_next(request)
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response

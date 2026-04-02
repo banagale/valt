@@ -1,0 +1,100 @@
+"""Shared test fixtures for the Valt server test suite."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from valt.server.config import Settings, get_settings
+
+
+def _configure_test_env() -> None:
+    """Set environment variables required for test settings and clear the LRU cache."""
+    os.environ.setdefault("API_SECRET_KEY", "test-secret-key-for-tests-only")
+    os.environ["ENABLE_REGISTRATION"] = "true"
+    os.environ["ENABLE_DOCS"] = "true"
+    os.environ["JWT_TOKEN_EXPIRE_HOURS"] = "1"
+    os.environ["LOG_LEVEL"] = "warning"
+    get_settings.cache_clear()
+
+
+def create_test_app() -> FastAPI:
+    """Create a FastAPI app configured for tests.
+
+    Identical to create_app() but with the rate-limit middleware replaced by a
+    no-op pass-through so individual tests are not throttled.
+    """
+    from fastapi import Request
+    from fastapi.middleware.cors import CORSMiddleware
+    from starlette.responses import Response
+
+    import valt
+    from valt.server.middleware.request_id import RequestIDMiddleware
+    from valt.server.routers import auth, health, search, sync
+
+    _configure_test_env()
+    settings = get_settings()
+
+    app = FastAPI(
+        title="Valt (test)",
+        version=valt.__version__,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+    )
+
+    # Security headers (same as production)
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    # Request ID middleware (harmless in tests)
+    app.add_middleware(RequestIDMiddleware)
+
+    # No rate-limit middleware in tests -- it uses a token bucket that starts at 0,
+    # so the very first request would always be rejected with 429.
+
+    origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(sync.router)
+    app.include_router(search.router)
+
+    return app
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Return a Settings instance with test-safe values."""
+    _configure_test_env()
+    return get_settings()
+
+
+@pytest.fixture
+def app() -> FastAPI:
+    """Return a FastAPI test application."""
+    return create_test_app()
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncClient:
+    """Return an httpx AsyncClient bound to the test app."""
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as ac:
+        yield ac

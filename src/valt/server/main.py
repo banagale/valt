@@ -4,11 +4,14 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.responses import Response
 
 import valt
 from valt.server.config import get_settings
+from valt.server.middleware.rate_limit import RateLimitMiddleware
+from valt.server.middleware.request_id import RequestIDMiddleware
 from valt.server.routers import auth, health, search, sync
 
 logger = logging.getLogger(__name__)
@@ -43,6 +46,20 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if settings.ENABLE_DOCS else None,
         lifespan=lifespan,
     )
+
+    # Security headers middleware
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    # Request ID middleware
+    app.add_middleware(RequestIDMiddleware)
+
+    # Rate limit middleware
+    app.add_middleware(RateLimitMiddleware)
 
     # CORS middleware
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
