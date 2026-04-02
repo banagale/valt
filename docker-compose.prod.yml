@@ -1,0 +1,8 @@
+services:
+  api:
+    environment:
+      LOG_FORMAT: json
+      SENTRY_ENVIRONMENT: production
+
+  db:
+    ports: !reset []

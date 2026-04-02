@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import valt
 from valt.server.config import get_settings
-from valt.server.routers import auth, health
+from valt.server.routers import auth, health, search, sync
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,8 @@ def create_app() -> FastAPI:
     # Include routers
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(sync.router)
+    app.include_router(search.router)
 
     return app
 
