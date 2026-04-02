@@ -24,6 +24,15 @@ Last updated: 2026-04-02
 - [x] Step 18: Create scripts/stripe_setup.py for Stripe product/price creation
 - [x] Step 19: Write billing tests (15 tests, all passing)
 
+- [x] Step 20: Create scripts/deploy.sh (SSH-based production deployment with health check and rollback)
+- [x] Step 21: Create scripts/backup.sh (PostgreSQL dump with GPG encryption and retention policy)
+- [x] Step 22: Create scripts/restore.sh (GPG-decrypted restore with confirmation prompt)
+- [x] Step 23: Create src/valt/server/monitoring.py (optional Sentry init, graceful if SDK absent)
+- [x] Step 24: Create src/valt/server/routers/account.py (GET/PATCH/DELETE /account, GET /account/export)
+- [x] Step 25: Update main.py (import account router + init_sentry in lifespan)
+- [x] Step 26: chmod +x all scripts/*.sh
+- [x] Step 27: Update .env.example with BACKUP_PASSPHRASE_FILE
+
 ## In Progress
 - (none)
 
@@ -45,8 +54,19 @@ Last updated: 2026-04-02
 - scripts/stripe_setup.py (new file)
 - tests/test_billing.py (new file)
 - tests/conftest.py (added billing router to test app)
+- scripts/deploy.sh (new file)
+- scripts/backup.sh (new file)
+- scripts/restore.sh (new file)
+- src/valt/server/monitoring.py (new file)
+- src/valt/server/routers/account.py (new file)
+- src/valt/server/main.py (added account router, init_sentry call)
+- .env.example (added BACKUP_PASSPHRASE_FILE)
 
 ## Notes
+- account.py DELETE endpoint uses DeletedTenant (existing model) rather than a new deletion_requested_at column on Tenant, since Tenant has no such column. Sets purge_due_at 30 days out, consistent with existing model fields.
+- GET /account/export returns account + tenant info only; full entry export is noted as a follow-up per spec.
+- Sentry init is called before the logger.info startup line so monitoring is active as early as possible.
+- scripts/*.sh reference /opt/valt/.backup-passphrase as a hardcoded path (consistent across all three backup/restore scripts).
 - All raw SQL uses f-strings for schema names, which is safe because schema_name is validated at tenant creation to only contain [a-z0-9_]
 - Advisory lock uses SHA-256 hash of tenant_id truncated to int64
 - The metadata parameter in SQL bindings uses JSONB cast via SQLAlchemy's text() binding

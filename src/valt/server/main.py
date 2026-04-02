@@ -14,7 +14,8 @@ import valt
 from valt.server.config import get_settings
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
-from valt.server.routers import auth, billing, dashboard, health, search, sync
+from valt.server.monitoring import init_sentry
+from valt.server.routers import account, auth, billing, dashboard, health, search, sync
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    init_sentry()
     logger.info("Valt server starting, version=%s", valt.__version__)
     yield
     logger.info("Valt server shutting down")
@@ -76,6 +78,7 @@ def create_app() -> FastAPI:
     # Include routers
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(account.router)
     app.include_router(sync.router)
     app.include_router(search.router)
     app.include_router(billing.router)
