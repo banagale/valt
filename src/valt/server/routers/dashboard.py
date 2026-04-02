@@ -23,8 +23,9 @@ from valt.server.middleware.jwt_auth import (
     decode_access_token,
 )
 from valt.server.models import ApiKey, Device, Tenant, User
-from valt.server.routers.auth import _set_session_cookie, _slugify
+from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
 from valt.server.services.tenant import create_tenant
+from valt.server.services.tenant_schema import validate_schema_name
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +221,10 @@ async def register_submit(
 
 
 @router.post("/logout")
-async def logout(request: Request) -> RedirectResponse:
+async def logout(
+    request: Request,
+    _csrf: None = Depends(require_same_origin),
+) -> RedirectResponse:
     """Clear session cookie and redirect to login."""
     response = RedirectResponse(url="/cloud/login", status_code=302)
     response.delete_cookie(key=COOKIE_NAME, path="/")
@@ -265,6 +269,7 @@ async def settings_page(
 async def create_api_key(
     request: Request,
     name: str = Form(...),
+    _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """htmx endpoint: create a new API key and return updated key list HTML."""
@@ -315,6 +320,7 @@ async def create_api_key(
 async def revoke_api_key(
     key_uuid: UUID,
     request: Request,
+    _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """htmx endpoint: revoke an API key and return updated key list HTML."""
@@ -427,7 +433,7 @@ async def sync_status_page(
     devices: list = []
 
     if tenant:
-        schema = tenant.schema_name
+        schema = validate_schema_name(tenant.schema_name)
         try:
             total_result = await db.execute(
                 sa_text(f'SELECT COUNT(*) FROM "{schema}".entries WHERE is_deleted = false')

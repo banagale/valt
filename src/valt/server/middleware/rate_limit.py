@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import time
-from collections import defaultdict
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException, Request
@@ -30,7 +29,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app):
         super().__init__(app)
-        self.buckets: dict[str, RateBucket] = defaultdict(lambda: RateBucket(tokens=0))
+        self.buckets: dict[str, RateBucket] = {}
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         path = request.url.path
@@ -49,7 +48,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         client_ip = request.client.host if request.client else "unknown"
         key = f"{client_ip}:{path}"
 
-        bucket = self.buckets[key]
+        bucket = self.buckets.get(key)
+        if bucket is None:
+            bucket = RateBucket(tokens=float(max_tokens))
+            self.buckets[key] = bucket
         now = time.monotonic()
         elapsed = now - bucket.last_refill
         bucket.tokens = min(max_tokens, bucket.tokens + elapsed * refill_rate)

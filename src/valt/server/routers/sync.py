@@ -201,6 +201,27 @@ async def sync_push(
             else:
                 created += 1
 
+    # Update tenant usage counters
+    usage_result = await db.execute(
+        text(
+            f'SELECT COUNT(*) AS entry_count, '
+            f'COALESCE(SUM(octet_length(content)), 0) AS storage_bytes '
+            f'FROM "{schema}".entries WHERE is_deleted = false'
+        )
+    )
+    usage = usage_result.mappings().one()
+    await db.execute(
+        text(
+            "UPDATE tenants SET entry_count = :entry_count, storage_bytes = :storage_bytes "
+            "WHERE id = :tenant_id"
+        ),
+        {
+            "tenant_id": auth.tenant_id,
+            "entry_count": usage["entry_count"],
+            "storage_bytes": usage["storage_bytes"],
+        },
+    )
+
     await db.commit()
 
     logger.info(

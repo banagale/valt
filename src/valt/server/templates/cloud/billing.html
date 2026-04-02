@@ -31,9 +31,11 @@
             {% endif %}
           </div>
           {% if plan == 'pro' and stripe_enabled %}
-          <a href="/api/v1/billing/portal" class="btn btn-outline-secondary btn-sm">
-            Manage subscription
-          </a>
+          <form method="post" action="/api/v1/billing/portal" class="d-inline">
+            <button type="submit" class="btn btn-outline-secondary btn-sm">
+              Manage subscription
+            </button>
+          </form>
           {% endif %}
         </div>
       </div>
@@ -49,29 +51,39 @@
               <tr>
                 <th>Feature</th>
                 <th class="text-center">Free</th>
-                <th class="text-center">Pro</th>
+                <th class="text-center">Pro ($9/mo)</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td>Sync entries</td>
-                <td class="text-center text-muted">10,000</td>
-                <td class="text-center">Unlimited</td>
+                <td>Entries</td>
+                <td class="text-center text-muted">1,000</td>
+                <td class="text-center">500,000</td>
               </tr>
               <tr>
-                <td>Devices</td>
+                <td>Producers</td>
                 <td class="text-center text-muted">2</td>
-                <td class="text-center">Unlimited</td>
+                <td class="text-center">10</td>
               </tr>
               <tr>
                 <td>API keys</td>
-                <td class="text-center text-muted">3</td>
-                <td class="text-center">Unlimited</td>
+                <td class="text-center text-muted">1</td>
+                <td class="text-center">5</td>
               </tr>
               <tr>
-                <td>Priority support</td>
-                <td class="text-center text-muted">-</td>
-                <td class="text-center">Yes</td>
+                <td>Storage</td>
+                <td class="text-center text-muted">50 MB</td>
+                <td class="text-center">5 GB</td>
+              </tr>
+              <tr>
+                <td>Tombstone retention</td>
+                <td class="text-center text-muted">7 days</td>
+                <td class="text-center">90 days</td>
+              </tr>
+              <tr>
+                <td>Support</td>
+                <td class="text-center text-muted">Community</td>
+                <td class="text-center">Email</td>
               </tr>
             </tbody>
           </table>
@@ -83,9 +95,11 @@
     {% if plan != 'pro' %}
     <section class="vlt-section mb-4">
       {% if stripe_enabled %}
-      <a href="/api/v1/billing/checkout" class="btn btn-primary vlt-btn-primary">
-        Upgrade to Pro
-      </a>
+      <form method="post" action="/api/v1/billing/checkout" class="d-inline">
+        <button type="submit" class="btn btn-primary vlt-btn-primary">
+          Upgrade to Pro
+        </button>
+      </form>
       {% else %}
       <p class="text-muted small">Billing is not configured on this server.</p>
       {% endif %}

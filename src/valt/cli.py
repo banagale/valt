@@ -84,7 +84,7 @@ def init() -> None:
     console.print(Panel("[bold]Valt Setup[/bold]", expand=False))
 
     server_url = click.prompt("Server URL", default="https://valt.example.com").rstrip("/")
-    api_key = click.prompt("API key", hide_input=False)
+    api_key = click.prompt("API key", hide_input=True)
 
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
     try:

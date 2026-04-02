@@ -8,6 +8,7 @@ import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from valt.server.config import get_settings
 from valt.server.database import get_db
@@ -80,7 +81,8 @@ async def create_checkout_session(
     # Create or reuse Stripe customer
     customer_id = tenant.stripe_customer_id
     if not customer_id:
-        customer = stripe.Customer.create(
+        customer = await run_in_threadpool(
+            stripe.Customer.create,
             email=current_user.email,
             metadata={"tenant_id": tenant.id, "valt_plan": "pro"},
             api_key=_get_stripe_api_key(),
@@ -93,7 +95,8 @@ async def create_checkout_session(
         )
         await db.commit()
 
-    session = stripe.checkout.Session.create(
+    session = await run_in_threadpool(
+        stripe.checkout.Session.create,
         customer=customer_id,
         mode="subscription",
         line_items=[{"price": price_id, "quantity": 1}],
@@ -144,7 +147,8 @@ async def create_portal_session(
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
     base_url = origins[0] if origins else "http://localhost:3000"
 
-    session = stripe.billing_portal.Session.create(
+    session = await run_in_threadpool(
+        stripe.billing_portal.Session.create,
         customer=tenant.stripe_customer_id,
         return_url=f"{base_url}/settings/billing",
         api_key=_get_stripe_api_key(),
