@@ -165,18 +165,23 @@ async def sync_push(
 
         if row is not None:
             # Entry exists
-            if entry.is_deleted and not row["is_deleted"]:
-                # Soft-delete
+            if entry.is_deleted and row["is_deleted"]:
+                # Already deleted, no-op (idempotent tombstone retry)
+                skipped += 1
+            elif entry.is_deleted and not row["is_deleted"]:
+                # Soft-delete: update content_hash so retries are idempotent
                 await db.execute(
                     text(
                         f"UPDATE {schema}.entries SET "
                         f"is_deleted = true, "
+                        f"content_hash = :content_hash, "
                         f"deleted_at = :deleted_at, "
                         f"change_seq = nextval('{schema}.change_seq'), "
                         f"updated_at = :updated_at "
                         f"WHERE id = :id"
                     ),
                     {
+                        "content_hash": entry_hash,
                         "deleted_at": datetime.now(UTC),
                         "updated_at": datetime.now(UTC),
                         "id": row["id"],
