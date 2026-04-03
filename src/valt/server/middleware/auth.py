@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Depends, HTTPException, Request, status
-from passlib.hash import bcrypt
+import bcrypt
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,7 +76,7 @@ async def get_api_key_auth(
         )
 
     # Verify the secret against the stored bcrypt hash
-    if not bcrypt.verify(secret, api_key.key_hash):
+    if not bcrypt.checkpw(secret.encode(), api_key.key_hash.encode()):
         logger.warning("API key secret verification failed for key_id=%s", key_id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from passlib.hash import bcrypt
+import bcrypt
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -100,7 +100,7 @@ async def register(
         )
 
     # Create user
-    hashed = bcrypt.using(rounds=12).hash(body.password)
+    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt(rounds=12)).decode()
     user = User(email=body.email, hashed_password=hashed)
     db.add(user)
     await db.flush()  # Get user.id assigned
@@ -136,7 +136,7 @@ async def login(
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
 
-    if user is None or not bcrypt.verify(body.password, user.hashed_password):
+    if user is None or not bcrypt.checkpw(body.password.encode(), user.hashed_password.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -185,7 +185,7 @@ async def create_api_key(
     key_id = secrets.token_hex(8)  # 16 hex chars
     secret = secrets.token_hex(12)  # 24 hex chars
     full_key = f"vlt_{key_id}_{secret}"
-    key_hash = bcrypt.using(rounds=12).hash(secret)
+    key_hash = bcrypt.hashpw(secret.encode(), bcrypt.gensalt(rounds=12)).decode()
 
     api_key = ApiKey(
         tenant_id=current_user.tenant_id,

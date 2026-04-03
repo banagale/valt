@@ -5,7 +5,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from passlib.hash import bcrypt
+import bcrypt
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,7 +113,7 @@ async def update_account(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     # Verify current password before any changes
-    if not bcrypt.verify(body.current_password, user.hashed_password):
+    if not bcrypt.checkpw(body.current_password.encode(), user.hashed_password.encode()):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Current password is incorrect",
@@ -133,7 +133,7 @@ async def update_account(
         logger.info("Account email update: user=%s", current_user.user_id)
 
     if body.password is not None:
-        updates["hashed_password"] = bcrypt.using(rounds=12).hash(body.password)
+        updates["hashed_password"] = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt(rounds=12)).decode()
         logger.info("Account password update: user=%s", current_user.user_id)
 
     if updates:

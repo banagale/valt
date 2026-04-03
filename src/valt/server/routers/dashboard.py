@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from jose import JWTError
-from passlib.hash import bcrypt
+import bcrypt
 from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,7 +102,7 @@ async def login_submit(
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
 
-    if user is None or not bcrypt.verify(password, user.hashed_password):
+    if user is None or not bcrypt.checkpw(password.encode(), user.hashed_password.encode()):
         logger.info("Failed login attempt for email=%s", email)
         settings = get_settings()
         return templates.TemplateResponse(
@@ -197,7 +197,7 @@ async def register_submit(
     if result.scalar_one_or_none() is not None:
         return _error("Email is already registered.")
 
-    hashed = bcrypt.using(rounds=12).hash(password)
+    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode()
     user = User(email=email, hashed_password=hashed)
     db.add(user)
     await db.flush()
@@ -280,7 +280,7 @@ async def create_api_key(
     key_id = secrets.token_hex(8)
     secret = secrets.token_hex(12)
     full_key = f"vlt_{key_id}_{secret}"
-    key_hash = bcrypt.using(rounds=12).hash(secret)
+    key_hash = bcrypt.hashpw(secret.encode(), bcrypt.gensalt(rounds=12)).decode()
 
     api_key = ApiKey(
         tenant_id=current_user.tenant_id,
