@@ -95,6 +95,8 @@ server = [
 
 bloon adds `valt` to its dependencies. It gets the client SDK and CLI. It does not get FastAPI.
 
+**Python floor:** The SDK keeps `requires-python = ">=3.13"` (same as bloon). The SDK uses `X | Y` union syntax and other 3.10+ features, and both bloon and the server already require 3.13. Lowering the floor is not worth the syntax constraints for zero current consumers on older Python.
+
 ### 3.2 Client initialization
 
 ```python
@@ -298,7 +300,10 @@ class Valt:
     ):
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
-        self._owns_client = http_client is None  # only close what we created
+        # If caller passes http_client, it must be fully configured (base_url, auth headers,
+        # timeout, redirect policy). The SDK will NOT layer api_key/base_url on top of it.
+        # The SDK only manages lifecycle of clients it creates.
+        self._owns_client = http_client is None
         self._client = http_client or httpx.Client(
             base_url=self._base_url,
             headers={
@@ -757,7 +762,13 @@ The iterator guards against non-advancing cursors to prevent infinite loops.
 
 The push response returns counts (`created`, `updated`, `skipped`, `deleted`) but not a change sequence number. To get the current high-water mark after a push, call `client.sync.status()`. This is a deliberate API design: the push is fire-and-forget, and the cursor is only meaningful for pull operations.
 
-**Note:** The bloon migration doc says "bloon stores the returned change_seq after initial push." This needs correction: bloon should call status after the initial push to get the high-water mark, then use that as the pull cursor going forward.
+**Bootstrap paths (important for initial sync):**
+
+1. **Known-empty remote (first device, fresh account):** Push all local data, then call `status()` to get the high-water mark. Use that as the pull cursor going forward. Safe because there are no pre-existing remote entries to miss.
+
+2. **Existing or unknown remote (second device, or unsure):** Pull from cursor=0 first. Rebuild/merge local state from remote entries. Then push any local-only changes. This avoids skipping pre-existing remote entries by seeding the cursor to a high-water mark that predates them.
+
+**Note:** The bloon migration doc says "bloon stores the returned change_seq after initial push." This needs correction per the bootstrap paths above.
 
 ### Conflict resolution
 
@@ -825,7 +836,7 @@ hits = client.search.query("groceries", producers=["bloon"], kinds=["task"])
 
 ### Integration tests (mandatory in CI)
 
-SDK-vs-server integration tests run against the real FastAPI app (via `httpx.Client` with `app=` transport, no network). These catch model/param drift between hand-written SDK models and the server's actual responses.
+SDK-vs-server integration tests run against the real FastAPI app via explicit ASGI transport (`httpx.AsyncClient(transport=httpx.ASGITransport(app=app))`), no network. The `app=` shortcut was removed in httpx 0.28; use the transport API. These catch model/param drift between hand-written SDK models and the server's actual responses.
 
 - Push/pull round-trip: push entries, pull them back, verify field-level equality
 - Search round-trip: push, search, verify headline and metadata
