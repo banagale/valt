@@ -56,16 +56,10 @@ def init() -> None:
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
 
     try:
-        client = Valt(api_key=api_key, base_url=server_url)
-        health = client.health()
-    except ValtError as exc:
-        _handle_error(exc)
-        return  # unreachable, but keeps mypy happy
-
-    # Validate the API key, not just server health
-    console.print("Validating API key...")
-    try:
-        client.sync.status()
+        with Valt(api_key=api_key, base_url=server_url) as client:
+            health = client.health()
+            console.print("Validating API key...")
+            client.sync.status()
     except ValtError as exc:
         _handle_error(exc)
         return
@@ -129,8 +123,8 @@ def push(file_path: str, json_output: bool) -> None:
 
     console.print(f"Pushing [bold]{len(entries)}[/bold] entries...")
     try:
-        client = Valt.from_config()
-        result = client.sync.push(entries=entries)
+        with Valt.from_config() as client:
+            result = client.sync.push(entries=entries)
     except ValtError as exc:
         _handle_error(exc)
         return
@@ -170,8 +164,8 @@ def pull(
     kinds = [kind] if kind else None
 
     try:
-        client = Valt.from_config()
-        data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+        with Valt.from_config() as client:
+            data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
     except ValtError as exc:
         _handle_error(exc)
         return
@@ -200,8 +194,8 @@ def pull(
 def status(json_output: bool) -> None:
     """Show sync status."""
     try:
-        client = Valt.from_config()
-        data = client.sync.status()
+        with Valt.from_config() as client:
+            data = client.sync.status()
     except ValtError as exc:
         _handle_error(exc)
         return
@@ -261,8 +255,8 @@ def search(query: str, producer: str | None, kind: str | None, limit: int, json_
     kinds = [kind] if kind else None
 
     try:
-        client = Valt.from_config()
-        data = client.search.query(q=query, producers=producers, kinds=kinds, limit=limit)
+        with Valt.from_config() as client:
+            data = client.search.query(q=query, producers=producers, kinds=kinds, limit=limit)
     except ValtError as exc:
         _handle_error(exc)
         return

@@ -123,6 +123,8 @@ def test_init_success(tmp_path: Path) -> None:
         mock_instance = MagicMock()
         mock_instance.health.return_value = mock_health
         mock_instance.sync.status.return_value = mock_status
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.return_value = mock_instance
 
         result = runner.invoke(cli, ["init"], input="https://valt.example.com\nvlt_test_key\n")
@@ -157,6 +159,8 @@ def test_push_json_array(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.sync.push.return_value = mock_push_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["push", "--file", str(entry_file)])
@@ -183,6 +187,8 @@ def test_push_jsonl(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.sync.push.return_value = mock_push_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["push", "--file", str(entry_file)])
@@ -218,6 +224,8 @@ def test_pull_stdout(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.sync.pull.return_value = mock_pull_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["pull"])
@@ -243,6 +251,8 @@ def test_pull_to_file(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.sync.pull.return_value = mock_pull_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["pull", "--out", str(out_file)])
@@ -270,6 +280,8 @@ def test_status_with_config(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.sync.status.return_value = mock_status_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["status"])
@@ -292,6 +304,8 @@ def test_search_no_results(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.search.query.return_value = mock_search_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["search", "hello"])
@@ -316,6 +330,8 @@ def test_search_with_results(tmp_path: Path) -> None:
     with patch("valt.cli.Valt") as mock_valt_cls:
         mock_instance = MagicMock()
         mock_instance.search.query.return_value = mock_search_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["search", "hello"])

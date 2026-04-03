@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 
@@ -61,9 +62,19 @@ class Valt:
     @classmethod
     def from_config(cls, config_path: str | None = None) -> Valt:
         """Create client from config file (``~/.config/valt/config.json``)."""
-        config = load_config(config_path)
+        try:
+            config = load_config(config_path)
+        except FileNotFoundError as exc:
+            raise ValtError(str(exc)) from exc
+        except json.JSONDecodeError as exc:
+            raise ValtError(f"Invalid Valt config JSON: {exc}") from exc
+
+        api_key = config.get("api_key")
+        if not isinstance(api_key, str) or not api_key:
+            raise ValtError("Invalid Valt config: expected non-empty 'api_key'")
+
         return cls(
-            api_key=config["api_key"],
+            api_key=api_key,
             base_url=config.get("server_url", "https://valt.example.com"),
         )
 

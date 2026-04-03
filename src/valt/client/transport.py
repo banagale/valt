@@ -16,6 +16,7 @@ from valt.client.exceptions import (
     ValtPlanLimitError,
     ValtRateLimitError,
     ValtServerError,
+    ValtStaleCursorError,
     ValtValidationError,
 )
 
@@ -75,7 +76,11 @@ def request(
         case 404:
             raise ValtNotFoundError(msg, **_common_kwargs)
         case 409:
+            if error_code in {"stale_cursor", "cursor_stale", "cursor_expired"}:
+                raise ValtStaleCursorError(msg, **_common_kwargs)
             raise ValtConflictError(msg, **_common_kwargs)
+        case 410:
+            raise ValtStaleCursorError(msg, **_common_kwargs)
         case 422:
             raise ValtValidationError(msg, **_common_kwargs)
         case 429:
