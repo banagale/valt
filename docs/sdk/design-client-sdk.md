@@ -230,6 +230,11 @@ class ValtError(Exception):
         self.body = body               # full parsed response body for programmatic recovery
         super().__init__(message)
 
+    @property
+    def retryable(self) -> bool:
+        """Whether this error is likely transient and worth retrying."""
+        return False  # overridden by retryable subclasses
+
 class ValtAuthError(ValtError):
     """401: Invalid or expired API key."""
 
@@ -259,15 +264,18 @@ class ValtPlanLimitError(ValtError):
 
 class ValtRateLimitError(ValtError):
     """429: Rate limit exceeded."""
+    retryable = True
     def __init__(self, message: str, retry_after: int | None = None, **kwargs):
         self.retry_after = retry_after
         super().__init__(message, **kwargs)
 
 class ValtServerError(ValtError):
     """5xx: Server-side error."""
+    retryable = True
 
 class ValtConnectionError(ValtError):
     """Network connectivity failure."""
+    retryable = True
 ```
 
 The `error_code` and `body` fields on the base class enable programmatic recovery without string parsing. For example, bloon's stale-cursor recovery path checks `isinstance(exc, ValtStaleCursorError)` instead of parsing error messages.
