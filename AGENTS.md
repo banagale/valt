@@ -121,6 +121,32 @@ uv run ruff check .               # Lint (must pass)
 uv run mypy src/valt/             # Type check (strict, must pass)
 ```
 
+## Commit Strategy
+
+**Commit proactively.** Do not ask permission to commit. Commit as part of completing work, the same way you'd save a file.
+
+**Atomic commits.** One logical change per commit.
+- Multiple related features? Multiple commits.
+- Implementation has phases? Separate commit per phase.
+- Before committing, inspect recent history (`git log --oneline -5`) and confirm the pending commit belongs with the current work.
+
+**Conventional Commits format:** `feat(client): add iter_pull generator`, `fix(sync): handle stale cursor`, `docs: SDK design revision 2`
+- Scope: small, descriptive; present tense, imperative mood
+- If you discover uncommitted or unrelated work on the current branch, stop and call it out before continuing
+
+**Branch discipline:**
+- For issue work, create a dedicated branch (`git checkout -b vl-<id>-<slug>`) before making changes
+- Do not stack unrelated work on an existing branch
+- Merge completed slices before starting the next issue
+- If a branch contains finished work, do not start new work on top of it
+
+**Testing before commit:**
+- All tests must pass (`uv run pytest -x -q`)
+- Lint must pass (`uv run ruff check .` on changed files)
+- Type check must pass (`uv run mypy` on changed files)
+
+**No destructive git** without user approval: no `git restore`, `reset --hard`, `clean`, or force push.
+
 ## Coding Conventions
 
 - **SQL in routers:** Raw SQL via `sqlalchemy.text()` with f-string schema interpolation. Schema names are validated at creation (`[a-z][a-z0-9_]{0,62}`) so f-string interpolation is safe.
