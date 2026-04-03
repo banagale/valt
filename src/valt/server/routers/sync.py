@@ -205,7 +205,7 @@ async def sync_push(
                     ),
                     {
                         "content": entry.content,
-                        "metadata": entry.metadata,
+                        "metadata": json.dumps(entry.metadata) if entry.metadata else None,
                         "content_hash": entry_hash,
                         "version": new_version,
                         "schema_version": entry.schema_version,
@@ -230,7 +230,7 @@ async def sync_push(
                     "kind": entry.kind,
                     "source_id": entry.source_id,
                     "content": entry.content,
-                    "metadata": entry.metadata,
+                    "metadata": json.dumps(entry.metadata) if entry.metadata else None,
                     "content_hash": entry_hash,
                     "schema_version": entry.schema_version,
                     "is_deleted": entry.is_deleted,
