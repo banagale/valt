@@ -8,55 +8,22 @@ from pathlib import Path
 from typing import Any
 
 import click
-import httpx
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
 from valt import __version__
-
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
-
-CONFIG_PATH = Path.home() / ".config" / "valt" / "config.json"
+from valt.client import Valt, ValtError
+from valt.client.config import default_config_path, save_config
 
 console = Console()
 err_console = Console(stderr=True)
 
 
-def load_config() -> dict[str, Any]:
-    """Load config from ~/.config/valt/config.json."""
-    if not CONFIG_PATH.exists():
-        err_console.print(
-            "[bold red]Error:[/bold red] Not configured. Run [bold]valt init[/bold] to get started."
-        )
-        sys.exit(1)
-    with CONFIG_PATH.open() as f:
-        return json.load(f)  # type: ignore[no-any-return]
-
-
-def save_config(config: dict[str, Any]) -> None:
-    """Save config to ~/.config/valt/config.json."""
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with CONFIG_PATH.open("w") as f:
-        json.dump(config, f, indent=2)
-
-
-def auth_headers(api_key: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {api_key}"}
-
-
-def handle_http_error(exc: Exception) -> None:
-    """Print a friendly error message for httpx exceptions."""
-    if isinstance(exc, httpx.ConnectError):
-        err_console.print("[bold red]Error:[/bold red] Could not connect to server. Is the URL correct?")
-    elif isinstance(exc, httpx.TimeoutException):
-        err_console.print("[bold red]Error:[/bold red] Request timed out.")
-    elif isinstance(exc, httpx.HTTPStatusError):
-        err_console.print(
-            f"[bold red]Error:[/bold red] Server returned {exc.response.status_code}: {exc.response.text}"
-        )
+def _handle_error(exc: ValtError) -> None:
+    """Print a user-friendly error and exit."""
+    if exc.request_id:
+        err_console.print(f"[bold red]Error:[/bold red] {exc} (request_id: {exc.request_id})")
     else:
         err_console.print(f"[bold red]Error:[/bold red] {exc}")
     sys.exit(1)
@@ -87,22 +54,30 @@ def init() -> None:
     api_key = click.prompt("API key", hide_input=True)
 
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
-    try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.get(f"{server_url}/api/v1/health")
-            resp.raise_for_status()
-    except Exception as exc:
-        handle_http_error(exc)
 
-    config: dict[str, Any] = {
+    try:
+        client = Valt(api_key=api_key, base_url=server_url)
+        health = client.health()
+    except ValtError as exc:
+        _handle_error(exc)
+        return  # unreachable, but keeps mypy happy
+
+    # Validate the API key, not just server health
+    console.print("Validating API key...")
+    try:
+        client.sync.status()
+    except ValtError as exc:
+        _handle_error(exc)
+        return
+
+    config: dict[str, str] = {
         "server_url": server_url,
         "api_key": api_key,
     }
     save_config(config)
 
-    health = resp.json()
-    console.print(f"\n[green]Connected.[/green] Server version: {health.get('version', 'unknown')}")
-    console.print(f"Config saved to [bold]{CONFIG_PATH}[/bold]")
+    console.print(f"\n[green]Connected.[/green] Server version: {health.version}")
+    console.print(f"Config saved to [bold]{default_config_path()}[/bold]")
 
 
 # ---------------------------------------------------------------------------
@@ -112,11 +87,10 @@ def init() -> None:
 
 @cli.command()
 @click.option("--file", "file_path", required=True, type=click.Path(exists=True), help="JSON or JSONL file of entries.")
-def push(file_path: str) -> None:
+@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+def push(file_path: str, json_output: bool) -> None:
     """Push entries from a JSON or JSONL file to the server."""
-    config = load_config()
     path = Path(file_path)
-
     raw = path.read_text()
     entries: list[dict[str, Any]] = []
 
@@ -153,28 +127,24 @@ def push(file_path: str) -> None:
             )
             sys.exit(1)
 
-    payload = {"entries": entries}
-
-    console.print(f"Pushing [bold]{len(entries)}[/bold] entries to {config['server_url']}...")
+    console.print(f"Pushing [bold]{len(entries)}[/bold] entries...")
     try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.post(
-                f"{config['server_url']}/api/v1/sync/push",
-                json=payload,
-                headers=auth_headers(config["api_key"]),
-            )
-            resp.raise_for_status()
-    except Exception as exc:
-        handle_http_error(exc)
+        client = Valt.from_config()
+        result = client.sync.push(entries=entries)
+    except ValtError as exc:
+        _handle_error(exc)
+        return
 
-    result = resp.json()
-    console.print(
-        f"[green]Done.[/green] "
-        f"Created: {result.get('created', 0)}, "
-        f"Updated: {result.get('updated', 0)}, "
-        f"Skipped: {result.get('skipped', 0)}, "
-        f"Deleted: {result.get('deleted', 0)}"
-    )
+    if json_output:
+        click.echo(json.dumps(result.model_dump(), default=str))
+    else:
+        console.print(
+            f"[green]Done.[/green] "
+            f"Created: {result.created}, "
+            f"Updated: {result.updated}, "
+            f"Skipped: {result.skipped}, "
+            f"Deleted: {result.deleted}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -196,40 +166,27 @@ def pull(
     out_path: str | None,
 ) -> None:
     """Pull entries from the server."""
-    config = load_config()
-
-    params: dict[str, Any] = {"cursor": cursor, "limit": limit}
-    if producer:
-        params["producer"] = producer
-    if kind:
-        params["kind"] = kind
+    producers = [producer] if producer else None
+    kinds = [kind] if kind else None
 
     try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.get(
-                f"{config['server_url']}/api/v1/sync/pull",
-                params=params,
-                headers=auth_headers(config["api_key"]),
-            )
-            resp.raise_for_status()
-    except Exception as exc:
-        handle_http_error(exc)
+        client = Valt.from_config()
+        data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+    except ValtError as exc:
+        _handle_error(exc)
+        return
 
-    data = resp.json()
-    entries = data.get("entries", [])
-    next_cursor = data.get("next_cursor", 0)
-    has_more = data.get("has_more", False)
-
-    output = json.dumps(entries, indent=2, default=str)
+    entries_dicts = [e.model_dump(mode="json") for e in data.entries]
+    output = json.dumps(entries_dicts, indent=2, default=str)
 
     if out_path:
         Path(out_path).write_text(output)
-        console.print(f"Wrote [bold]{len(entries)}[/bold] entries to [bold]{out_path}[/bold]")
+        console.print(f"Wrote [bold]{len(data.entries)}[/bold] entries to [bold]{out_path}[/bold]")
     else:
         click.echo(output)
 
     err_console.print(
-        f"[dim]next_cursor: {next_cursor} | has_more: {has_more}[/dim]",
+        f"[dim]next_cursor: {data.next_cursor} | has_more: {data.has_more}[/dim]",
     )
 
 
@@ -239,58 +196,50 @@ def pull(
 
 
 @cli.command()
-def status() -> None:
+@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+def status(json_output: bool) -> None:
     """Show sync status."""
-    config = load_config()
-
     try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.get(
-                f"{config['server_url']}/api/v1/sync/status",
-                headers=auth_headers(config["api_key"]),
-            )
-            resp.raise_for_status()
-    except Exception as exc:
-        handle_http_error(exc)
+        client = Valt.from_config()
+        data = client.sync.status()
+    except ValtError as exc:
+        _handle_error(exc)
+        return
 
-    data = resp.json()
+    if json_output:
+        click.echo(json.dumps(data.model_dump(mode="json"), indent=2, default=str))
+        return
 
     console.print(Panel("[bold]Valt Sync Status[/bold]", expand=False))
-    console.print(f"  Total entries:       [bold]{data.get('total_entries', 0)}[/bold]")
-    console.print(f"  Highest change seq:  [bold]{data.get('highest_change_seq', 0)}[/bold]")
+    console.print(f"  Total entries:       [bold]{data.total_entries}[/bold]")
+    console.print(f"  Highest change seq:  [bold]{data.highest_change_seq}[/bold]")
 
-    # Entries by producer
-    by_producer: dict[str, int] = data.get("entries_by_producer", {})
-    if by_producer:
+    if data.entries_by_producer:
         t = Table(title="By Producer", show_header=True, header_style="bold magenta")
         t.add_column("Producer")
         t.add_column("Count", justify="right")
-        for prod, count in sorted(by_producer.items()):
+        for prod, count in sorted(data.entries_by_producer.items()):
             t.add_row(prod, str(count))
         console.print(t)
 
-    # Entries by kind
-    by_kind: dict[str, int] = data.get("entries_by_kind", {})
-    if by_kind:
+    if data.entries_by_kind:
         t = Table(title="By Kind", show_header=True, header_style="bold cyan")
         t.add_column("Kind")
         t.add_column("Count", justify="right")
-        for kind, count in sorted(by_kind.items()):
-            t.add_row(kind, str(count))
+        for kind_name, count in sorted(data.entries_by_kind.items()):
+            t.add_row(kind_name, str(count))
         console.print(t)
 
-    # Devices
-    devices: list[dict[str, Any]] = data.get("devices", [])
-    if devices:
+    if data.devices:
         t = Table(title="Devices", show_header=True, header_style="bold green")
         t.add_column("Device ID")
         t.add_column("Name")
         t.add_column("Last Seen")
-        for device in devices:
+        for device in data.devices:
             t.add_row(
-                device.get("device_id", ""),
-                device.get("name", ""),
-                str(device.get("last_seen_at") or "never"),
+                device.device_id,
+                device.name,
+                str(device.last_seen_at or "never"),
             )
         console.print(t)
 
@@ -305,44 +254,36 @@ def status() -> None:
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
 @click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of results.")
-def search(query: str, producer: str | None, kind: str | None, limit: int) -> None:
+@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+def search(query: str, producer: str | None, kind: str | None, limit: int, json_output: bool) -> None:
     """Search entries."""
-    config = load_config()
-
-    params: dict[str, Any] = {"q": query, "limit": limit}
-    if producer:
-        params["producer"] = producer
-    if kind:
-        params["kind"] = kind
+    producers = [producer] if producer else None
+    kinds = [kind] if kind else None
 
     try:
-        with httpx.Client(timeout=30) as client:
-            resp = client.get(
-                f"{config['server_url']}/api/v1/search",
-                params=params,
-                headers=auth_headers(config["api_key"]),
-            )
-            resp.raise_for_status()
-    except Exception as exc:
-        handle_http_error(exc)
+        client = Valt.from_config()
+        data = client.search.query(q=query, producers=producers, kinds=kinds, limit=limit)
+    except ValtError as exc:
+        _handle_error(exc)
+        return
 
-    data = resp.json()
-    results: list[dict[str, Any]] = data.get("results", [])
-    total: int = data.get("total", 0)
+    if json_output:
+        click.echo(json.dumps(data.model_dump(mode="json"), indent=2, default=str))
+        return
 
-    if not results:
+    if not data.results:
         console.print("[dim]No results found.[/dim]")
         return
 
-    console.print(f"Found [bold]{total}[/bold] result(s) for [bold]{query!r}[/bold]\n")
+    console.print(f"Found [bold]{data.total}[/bold] result(s) for [bold]{query!r}[/bold]\n")
 
-    for result in results:
-        headline = result.get("headline") or result.get("content", "")[:200]
+    for result in data.results:
+        headline = result.headline or result.content[:200]
         console.print(
             Panel(
-                f"[bold]{result.get('producer', '')}[/bold] / "
-                f"[cyan]{result.get('kind', '')}[/cyan] / "
-                f"[dim]{result.get('source_id', '')}[/dim]\n\n"
+                f"[bold]{result.producer}[/bold] / "
+                f"[cyan]{result.kind}[/cyan] / "
+                f"[dim]{result.source_id}[/dim]\n\n"
                 f"{headline}",
                 expand=False,
             )

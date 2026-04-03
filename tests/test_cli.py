@@ -1,4 +1,4 @@
-"""CLI tests."""
+"""CLI tests - verifies CLI commands using mocked SDK."""
 
 from __future__ import annotations
 
@@ -17,6 +17,14 @@ from valt.cli import cli
 
 def make_runner() -> CliRunner:
     return CliRunner()
+
+
+def _mock_valt_from_config(mock_client: MagicMock) -> MagicMock:
+    """Patch Valt.from_config to return a mock Valt instance."""
+    mock_valt = MagicMock()
+    mock_valt.sync = mock_client
+    mock_valt.search = mock_client
+    return mock_valt
 
 
 # ---------------------------------------------------------------------------
@@ -88,51 +96,50 @@ def test_status_no_config(tmp_path: Path) -> None:
     """status exits with error when config is missing."""
     runner = make_runner()
     fake_config = tmp_path / "config.json"
-    with patch("valt.cli.CONFIG_PATH", fake_config):
+    with patch("valt.client.config.default_config_path", return_value=fake_config):
         result = runner.invoke(cli, ["status"])
     assert result.exit_code != 0
 
 
 # ---------------------------------------------------------------------------
-# init: mocked HTTP
+# init: mocked SDK
 # ---------------------------------------------------------------------------
 
 
 def test_init_success(tmp_path: Path) -> None:
     fake_config = tmp_path / "config.json"
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {"status": "ok", "version": "0.1.0"}
-    mock_resp.raise_for_status.return_value = None
+
+    mock_health = MagicMock()
+    mock_health.version = "0.1.0"
+
+    mock_status = MagicMock()
 
     runner = make_runner()
     with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
+        patch("valt.cli.save_config") as mock_save,
+        patch("valt.cli.default_config_path", return_value=fake_config),
+        patch("valt.cli.Valt") as mock_valt_cls,
     ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+        mock_instance = MagicMock()
+        mock_instance.health.return_value = mock_health
+        mock_instance.sync.status.return_value = mock_status
+        mock_valt_cls.return_value = mock_instance
 
         result = runner.invoke(cli, ["init"], input="https://valt.example.com\nvlt_test_key\n")
 
     assert result.exit_code == 0, result.output
-    assert fake_config.exists()
-    cfg = json.loads(fake_config.read_text())
-    assert cfg["server_url"] == "https://valt.example.com"
-    assert cfg["api_key"] == "vlt_test_key"
+    mock_save.assert_called_once()
+    saved = mock_save.call_args[0][0]
+    assert saved["server_url"] == "https://valt.example.com"
+    assert saved["api_key"] == "vlt_test_key"
 
 
 # ---------------------------------------------------------------------------
-# push: mocked HTTP
+# push: mocked SDK
 # ---------------------------------------------------------------------------
 
 
 def test_push_json_array(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
     entries = [
         {"producer": "test", "kind": "note", "source_id": "1", "content": "hello"},
         {"producer": "test", "kind": "note", "source_id": "2", "content": "world"},
@@ -140,20 +147,17 @@ def test_push_json_array(tmp_path: Path) -> None:
     entry_file = tmp_path / "entries.json"
     entry_file.write_text(json.dumps(entries))
 
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {"created": 2, "updated": 0, "skipped": 0, "deleted": 0}
-    mock_resp.raise_for_status.return_value = None
+    mock_push_resp = MagicMock()
+    mock_push_resp.created = 2
+    mock_push_resp.updated = 0
+    mock_push_resp.skipped = 0
+    mock_push_resp.deleted = 0
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.post.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.push.return_value = mock_push_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["push", "--file", str(entry_file)])
 
@@ -162,9 +166,6 @@ def test_push_json_array(tmp_path: Path) -> None:
 
 
 def test_push_jsonl(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
     lines = [
         json.dumps({"producer": "test", "kind": "note", "source_id": "1", "content": "hello"}),
         json.dumps({"producer": "test", "kind": "note", "source_id": "2", "content": "world"}),
@@ -172,20 +173,17 @@ def test_push_jsonl(tmp_path: Path) -> None:
     entry_file = tmp_path / "entries.jsonl"
     entry_file.write_text("\n".join(lines))
 
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {"created": 2, "updated": 0, "skipped": 0, "deleted": 0}
-    mock_resp.raise_for_status.return_value = None
+    mock_push_resp = MagicMock()
+    mock_push_resp.created = 2
+    mock_push_resp.updated = 0
+    mock_push_resp.skipped = 0
+    mock_push_resp.deleted = 0
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.post.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.push.return_value = mock_push_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["push", "--file", str(entry_file)])
 
@@ -194,81 +192,58 @@ def test_push_jsonl(tmp_path: Path) -> None:
 
 
 def test_push_missing_fields(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
     entry_file = tmp_path / "bad.json"
-    entry_file.write_text(json.dumps([{"producer": "test"}]))  # missing kind, source_id, content
+    entry_file.write_text(json.dumps([{"producer": "test"}]))
 
     runner = make_runner()
-    with patch("valt.cli.CONFIG_PATH", fake_config):
-        result = runner.invoke(cli, ["push", "--file", str(entry_file)])
-
+    result = runner.invoke(cli, ["push", "--file", str(entry_file)])
     assert result.exit_code != 0
 
 
 # ---------------------------------------------------------------------------
-# pull: mocked HTTP
+# pull: mocked SDK
 # ---------------------------------------------------------------------------
 
 
 def test_pull_stdout(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
+    mock_entry = MagicMock()
+    mock_entry.model_dump.return_value = {"id": "abc", "producer": "test", "kind": "note"}
 
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "entries": [{"id": "abc", "producer": "test", "kind": "note"}],
-        "next_cursor": 42,
-        "has_more": False,
-    }
-    mock_resp.raise_for_status.return_value = None
+    mock_pull_resp = MagicMock()
+    mock_pull_resp.entries = [mock_entry]
+    mock_pull_resp.next_cursor = 42
+    mock_pull_resp.has_more = False
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.pull.return_value = mock_pull_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["pull"])
 
     assert result.exit_code == 0, result.output
-    # Use only the stdout portion (runner mixes stderr in result.output by default,
-    # but the JSON block is always the first complete [...] structure)
     stdout_only = result.output.split("next_cursor")[0].rstrip()
     parsed = json.loads(stdout_only)
     assert isinstance(parsed, list)
 
 
 def test_pull_to_file(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
     out_file = tmp_path / "out.json"
 
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "entries": [{"id": "abc", "producer": "test"}],
-        "next_cursor": 10,
-        "has_more": False,
-    }
-    mock_resp.raise_for_status.return_value = None
+    mock_entry = MagicMock()
+    mock_entry.model_dump.return_value = {"id": "abc", "producer": "test"}
+
+    mock_pull_resp = MagicMock()
+    mock_pull_resp.entries = [mock_entry]
+    mock_pull_resp.next_cursor = 10
+    mock_pull_resp.has_more = False
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.pull.return_value = mock_pull_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["pull", "--out", str(out_file)])
 
@@ -279,34 +254,23 @@ def test_pull_to_file(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# status: mocked HTTP
+# status: mocked SDK
 # ---------------------------------------------------------------------------
 
 
 def test_status_with_config(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "total_entries": 5,
-        "entries_by_producer": {"claude": 3, "cursor": 2},
-        "entries_by_kind": {"note": 4, "cmd": 1},
-        "highest_change_seq": 7,
-        "devices": [],
-    }
-    mock_resp.raise_for_status.return_value = None
+    mock_status_resp = MagicMock()
+    mock_status_resp.total_entries = 5
+    mock_status_resp.entries_by_producer = {"claude": 3, "cursor": 2}
+    mock_status_resp.entries_by_kind = {"note": 4, "cmd": 1}
+    mock_status_resp.highest_change_seq = 7
+    mock_status_resp.devices = []
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.status.return_value = mock_status_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["status"])
 
@@ -315,28 +279,20 @@ def test_status_with_config(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# search: mocked HTTP
+# search: mocked SDK
 # ---------------------------------------------------------------------------
 
 
 def test_search_no_results(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
-
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {"results": [], "total": 0}
-    mock_resp.raise_for_status.return_value = None
+    mock_search_resp = MagicMock()
+    mock_search_resp.results = []
+    mock_search_resp.total = 0
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.search.query.return_value = mock_search_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["search", "hello"])
 
@@ -345,36 +301,22 @@ def test_search_no_results(tmp_path: Path) -> None:
 
 
 def test_search_with_results(tmp_path: Path) -> None:
-    fake_config = tmp_path / "config.json"
-    fake_config.write_text(json.dumps({"server_url": "https://valt.example.com", "api_key": "vlt_key"}))
+    mock_hit = MagicMock()
+    mock_hit.producer = "claude"
+    mock_hit.kind = "note"
+    mock_hit.source_id = "n1"
+    mock_hit.headline = "...hello world..."
+    mock_hit.content = "hello world"
 
-    mock_resp = MagicMock()
-    mock_resp.json.return_value = {
-        "results": [
-            {
-                "id": "abc",
-                "producer": "claude",
-                "kind": "note",
-                "source_id": "n1",
-                "content": "hello world",
-                "headline": "...hello world...",
-                "metadata": None,
-            }
-        ],
-        "total": 1,
-    }
-    mock_resp.raise_for_status.return_value = None
+    mock_search_resp = MagicMock()
+    mock_search_resp.results = [mock_hit]
+    mock_search_resp.total = 1
 
     runner = make_runner()
-    with (
-        patch("valt.cli.CONFIG_PATH", fake_config),
-        patch("httpx.Client") as mock_client_cls,
-    ):
-        mock_client = MagicMock()
-        mock_client.__enter__ = MagicMock(return_value=mock_client)
-        mock_client.__exit__ = MagicMock(return_value=False)
-        mock_client.get.return_value = mock_resp
-        mock_client_cls.return_value = mock_client
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.search.query.return_value = mock_search_resp
+        mock_valt_cls.from_config.return_value = mock_instance
 
         result = runner.invoke(cli, ["search", "hello"])
 
