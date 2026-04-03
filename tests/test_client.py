@@ -1,0 +1,344 @@
+"""Tests for the valt.client SDK."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+
+from valt.client import (
+    CursorStore,
+    Entry,
+    FileCursorStore,
+    Valt,
+    ValtAuthError,
+    ValtConflictError,
+    ValtConnectionError,
+    ValtError,
+    ValtForbiddenError,
+    ValtNotFoundError,
+    ValtPlanLimitError,
+    ValtRateLimitError,
+    ValtServerError,
+    ValtValidationError,
+)
+from valt.client.config import load_config, save_config
+from valt.client.transport import request as sdk_request
+
+
+# ---------------------------------------------------------------------------
+# Exception hierarchy
+# ---------------------------------------------------------------------------
+
+
+class TestExceptions:
+    def test_base_error_fields(self) -> None:
+        err = ValtError("fail", status_code=500, request_id="req-1", error_code="server_error", body={"detail": "fail"})
+        assert err.status_code == 500
+        assert err.request_id == "req-1"
+        assert err.error_code == "server_error"
+        assert err.body == {"detail": "fail"}
+        assert err.retryable is False
+
+    def test_retryable_errors(self) -> None:
+        assert ValtRateLimitError("rate", retry_after=30).retryable is True
+        assert ValtServerError("down", status_code=500).retryable is True
+        assert ValtConnectionError("timeout").retryable is True
+
+    def test_non_retryable_errors(self) -> None:
+        assert ValtAuthError("bad key").retryable is False
+        assert ValtForbiddenError("denied").retryable is False
+        assert ValtNotFoundError("gone").retryable is False
+        assert ValtValidationError("invalid").retryable is False
+        assert ValtConflictError("conflict").retryable is False
+
+    def test_plan_limit_error_fields(self) -> None:
+        err = ValtPlanLimitError("over limit", limit="entries", current=1000, max_allowed=1000)
+        assert err.limit == "entries"
+        assert err.current == 1000
+        assert err.max_allowed == 1000
+        assert err.retryable is False
+
+    def test_rate_limit_retry_after(self) -> None:
+        err = ValtRateLimitError("slow down", retry_after=60)
+        assert err.retry_after == 60
+
+
+# ---------------------------------------------------------------------------
+# Transport: error mapping
+# ---------------------------------------------------------------------------
+
+
+class TestTransport:
+    def _mock_response(self, status: int, body: dict | None = None, headers: dict[str, str] | None = None) -> MagicMock:
+        resp = MagicMock(spec=httpx.Response)
+        resp.status_code = status
+        resp.text = json.dumps(body or {})
+        resp.headers = {"content-type": "application/json", **(headers or {})}
+        resp.json.return_value = body or {}
+        return resp
+
+    def test_success_200(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(200, {"ok": True})
+        resp = sdk_request(client, "GET", "/test")
+        assert resp.status_code == 200
+
+    def test_success_201(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(201, {"created": True})
+        resp = sdk_request(client, "POST", "/test")
+        assert resp.status_code == 201
+
+    def test_3xx_raises(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(301, {})
+        with pytest.raises(ValtError, match="301"):
+            sdk_request(client, "GET", "/test")
+
+    def test_401_raises_auth(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(401, {"detail": "Invalid API key"})
+        with pytest.raises(ValtAuthError):
+            sdk_request(client, "GET", "/test")
+
+    def test_402_raises_plan_limit(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(
+            402, {"error": "plan_limit_exceeded", "limit": "entries", "current": 1000, "max": 1000}
+        )
+        with pytest.raises(ValtPlanLimitError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.limit == "entries"
+
+    def test_403_raises_forbidden(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(403, {"detail": "CSRF"})
+        with pytest.raises(ValtForbiddenError):
+            sdk_request(client, "GET", "/test")
+
+    def test_404_raises_not_found(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(404, {"detail": "not found"})
+        with pytest.raises(ValtNotFoundError):
+            sdk_request(client, "GET", "/test")
+
+    def test_409_raises_conflict(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(409, {"detail": "idempotency conflict"})
+        with pytest.raises(ValtConflictError):
+            sdk_request(client, "GET", "/test")
+
+    def test_422_raises_validation(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(422, {"detail": [{"loc": ["body", "email"]}]})
+        with pytest.raises(ValtValidationError):
+            sdk_request(client, "GET", "/test")
+
+    def test_429_raises_rate_limit(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(429, {"detail": "rate limited"}, {"retry-after": "30"})
+        with pytest.raises(ValtRateLimitError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.retry_after == 30
+
+    def test_429_non_integer_retry_after(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(429, {}, {"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"})
+        with pytest.raises(ValtRateLimitError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.retry_after is None
+
+    def test_500_raises_server_error(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(500, {"detail": "internal"})
+        with pytest.raises(ValtServerError):
+            sdk_request(client, "GET", "/test")
+
+    def test_418_raises_generic(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(418, {"detail": "teapot"})
+        with pytest.raises(ValtError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.status_code == 418
+
+    def test_connect_error(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.side_effect = httpx.ConnectError("refused")
+        with pytest.raises(ValtConnectionError):
+            sdk_request(client, "GET", "/test")
+
+    def test_timeout_error(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.side_effect = httpx.ReadTimeout("timeout")
+        with pytest.raises(ValtConnectionError):
+            sdk_request(client, "GET", "/test")
+
+    def test_html_error_response(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        resp = MagicMock(spec=httpx.Response)
+        resp.status_code = 502
+        resp.text = "<html>Bad Gateway</html>"
+        resp.headers = {"content-type": "text/html"}
+        client.request.return_value = resp
+        with pytest.raises(ValtServerError):
+            sdk_request(client, "GET", "/test")
+
+    def test_error_preserves_request_id(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(
+            500, {"detail": "fail"}, {"x-request-id": "req-abc123"}
+        )
+        with pytest.raises(ValtServerError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.request_id == "req-abc123"
+
+    def test_error_preserves_error_code(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(
+            402, {"error": "plan_limit_exceeded", "limit": "entries", "current": 5, "max": 5}
+        )
+        with pytest.raises(ValtPlanLimitError) as exc_info:
+            sdk_request(client, "GET", "/test")
+        assert exc_info.value.error_code == "plan_limit_exceeded"
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+
+class TestConfig:
+    def test_load_config(self, tmp_path: Path) -> None:
+        cfg = {"api_key": "vlt_test", "server_url": "https://valt.example.com"}
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps(cfg))
+        loaded = load_config(str(config_file))
+        assert loaded["api_key"] == "vlt_test"
+
+    def test_load_config_missing(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError):
+            load_config(str(tmp_path / "nonexistent.json"))
+
+    def test_save_config_atomic(self, tmp_path: Path) -> None:
+        cfg = {"api_key": "vlt_test", "server_url": "https://valt.example.com"}
+        config_file = tmp_path / "valt" / "config.json"
+        save_config(cfg, str(config_file))
+        assert config_file.exists()
+        loaded = json.loads(config_file.read_text())
+        assert loaded["api_key"] == "vlt_test"
+        # Check permissions (Unix only)
+        assert oct(config_file.stat().st_mode & 0o777) == "0o600"
+
+    def test_xdg_config_home(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        from valt.client.config import _config_dir
+        assert _config_dir() == tmp_path / "valt"
+
+
+# ---------------------------------------------------------------------------
+# Cursor store
+# ---------------------------------------------------------------------------
+
+
+class TestCursorStore:
+    def test_file_cursor_store_roundtrip(self, tmp_path: Path) -> None:
+        store = FileCursorStore(tmp_path / "cursors.json")
+        assert store.get("bloon") == 0
+        store.set(42, "bloon")
+        assert store.get("bloon") == 42
+        store.set(100, "other")
+        assert store.get("bloon") == 42
+        assert store.get("other") == 100
+
+    def test_file_cursor_store_default_key(self, tmp_path: Path) -> None:
+        store = FileCursorStore(tmp_path / "cursors.json")
+        store.set(10)
+        assert store.get() == 10
+
+    def test_file_cursor_store_protocol(self) -> None:
+        assert isinstance(FileCursorStore("/tmp/test"), CursorStore)
+
+
+# ---------------------------------------------------------------------------
+# Valt client construction
+# ---------------------------------------------------------------------------
+
+
+class TestValtClient:
+    def test_explicit_construction(self) -> None:
+        client = Valt(api_key="vlt_test", base_url="https://example.com")
+        assert client._api_key == "vlt_test"
+        assert client._base_url == "https://example.com"
+        assert client._owns_client is True
+        client.close()
+
+    def test_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("VALT_API_KEY", "vlt_env_key")
+        monkeypatch.setenv("VALT_BASE_URL", "https://env.example.com")
+        client = Valt.from_env()
+        assert client._api_key == "vlt_env_key"
+        assert client._base_url == "https://env.example.com"
+        client.close()
+
+    def test_from_env_missing_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("VALT_API_KEY", raising=False)
+        with pytest.raises(ValtError, match="VALT_API_KEY"):
+            Valt.from_env()
+
+    def test_from_config(self, tmp_path: Path) -> None:
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({"api_key": "vlt_cfg", "server_url": "https://cfg.example.com"}))
+        client = Valt.from_config(str(config_file))
+        assert client._api_key == "vlt_cfg"
+        client.close()
+
+    def test_auto_prefers_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("VALT_API_KEY", "vlt_env")
+        monkeypatch.setenv("VALT_BASE_URL", "https://env.valt.example.com")
+        client = Valt.auto()
+        assert client._api_key == "vlt_env"
+        client.close()
+
+    def test_auto_falls_back_to_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("VALT_API_KEY", raising=False)
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({"api_key": "vlt_cfg", "server_url": "https://cfg.valt.example.com"}))
+        with patch("valt.client.config.default_config_path", return_value=config_file):
+            client = Valt.auto()
+        assert client._api_key == "vlt_cfg"
+        client.close()
+
+    def test_external_http_client_not_closed(self) -> None:
+        ext_client = MagicMock(spec=httpx.Client)
+        client = Valt(api_key="vlt_test", http_client=ext_client)
+        assert client._owns_client is False
+        client.close()
+        ext_client.close.assert_not_called()
+
+    def test_context_manager(self) -> None:
+        with Valt(api_key="vlt_test") as client:
+            assert client._owns_client is True
+        # client.close() called by __exit__
+
+
+# ---------------------------------------------------------------------------
+# Entry model
+# ---------------------------------------------------------------------------
+
+
+class TestModels:
+    def test_entry_defaults(self) -> None:
+        e = Entry(producer="bloon", kind="task", source_id="bl-1", content="{}")
+        assert e.schema_version == 1
+        assert e.is_deleted is False
+        assert e.metadata is None
+
+    def test_entry_validation(self) -> None:
+        from pydantic import ValidationError
+        with pytest.raises(ValidationError):
+            Entry(producer="", kind="task", source_id="1", content="x")
