@@ -49,8 +49,18 @@ async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> CurrentUser:
-    """FastAPI dependency: authenticate via JWT in httponly cookie."""
-    token = request.cookies.get(COOKIE_NAME)
+    """FastAPI dependency: authenticate via JWT Bearer header or httponly cookie."""
+    token: str | None = None
+
+    # Check Authorization header first (API/SDK usage)
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer ") and not auth_header[7:].startswith("vlt_"):
+        token = auth_header[7:]
+
+    # Fall back to cookie (dashboard/browser usage)
+    if not token:
+        token = request.cookies.get(COOKIE_NAME)
+
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
