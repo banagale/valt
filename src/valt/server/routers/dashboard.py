@@ -82,9 +82,9 @@ async def login_page(request: Request, error: str | None = None) -> HTMLResponse
     """Render the login page."""
     settings = get_settings()
     return templates.TemplateResponse(
+        request,
         "cloud/login.html",
         {
-            "request": request,
             "error": error,
             "enable_registration": settings.ENABLE_REGISTRATION,
         },
@@ -106,9 +106,9 @@ async def login_submit(
         logger.info("Failed login attempt for email=%s", email)
         settings = get_settings()
         return templates.TemplateResponse(
-            "cloud/login.html",
-            {
-                "request": request,
+        request,
+        "cloud/login.html",
+        {
                 "error": "Invalid email or password.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
@@ -118,9 +118,9 @@ async def login_submit(
     if not user.is_active:
         settings = get_settings()
         return templates.TemplateResponse(
-            "cloud/login.html",
-            {
-                "request": request,
+        request,
+        "cloud/login.html",
+        {
                 "error": "Account is deactivated.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
@@ -134,9 +134,9 @@ async def login_submit(
     if tenant is None:
         settings = get_settings()
         return templates.TemplateResponse(
-            "cloud/login.html",
-            {
-                "request": request,
+        request,
+        "cloud/login.html",
+        {
                 "error": "No active tenant found for account.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
@@ -162,8 +162,9 @@ async def register_page(request: Request) -> HTMLResponse:
     if not settings.ENABLE_REGISTRATION:
         return RedirectResponse(url="/cloud/login", status_code=302)
     return templates.TemplateResponse(
+        request,
         "cloud/register.html",
-        {"request": request, "error": None},
+        {"error": None},
     )
 
 
@@ -182,8 +183,9 @@ async def register_submit(
 
     def _error(msg: str) -> HTMLResponse:
         return templates.TemplateResponse(
+            request,
             "cloud/register.html",
-            {"request": request, "error": msg},
+            {"error": msg},
             status_code=400,
         )
 
@@ -255,9 +257,9 @@ async def settings_page(
     api_keys = result.scalars().all()
 
     return templates.TemplateResponse(
+        request,
         "cloud/settings.html",
         {
-            "request": request,
             "current_user": current_user,
             "api_keys": api_keys,
             "new_key": None,
@@ -307,9 +309,9 @@ async def create_api_key(
     api_keys = result.scalars().all()
 
     return templates.TemplateResponse(
+        request,
         "partials/api_keys_section.html",
         {
-            "request": request,
             "api_keys": api_keys,
             "new_key": {"full_key": full_key, "name": api_key.name},
         },
@@ -359,9 +361,9 @@ async def revoke_api_key(
     api_keys = result.scalars().all()
 
     return templates.TemplateResponse(
+        request,
         "partials/api_keys_section.html",
         {
-            "request": request,
             "api_keys": api_keys,
             "new_key": None,
         },
@@ -392,9 +394,9 @@ async def billing_page(
     plan = tenant.plan if tenant else "free"
 
     return templates.TemplateResponse(
+        request,
         "cloud/billing.html",
         {
-            "request": request,
             "current_user": current_user,
             "plan": plan,
             "self_hosted": settings.SELF_HOSTED,
@@ -475,9 +477,9 @@ async def sync_status_page(
         devices = list(device_result.scalars().all())
 
     return templates.TemplateResponse(
+        request,
         "cloud/sync_status.html",
         {
-            "request": request,
             "current_user": current_user,
             "sync_stats": sync_stats,
             "devices": devices,
