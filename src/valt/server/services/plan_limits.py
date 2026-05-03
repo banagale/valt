@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from valt.server.config import get_settings
 from valt.server.models import Tenant
 from valt.server.services.billing_config import get_plan_limits
 
@@ -27,7 +28,15 @@ async def check_push_limits(
         batch_producers: Set of producer names in the current push batch.
             Used to check whether the push introduces *new* producers.
             If None, any push at the producer limit is rejected.
+
+    Self-hosted instances (``SELF_HOSTED=true``) bypass plan caps entirely.
+    The plan model exists for the hosted SaaS tier; a self-hosted operator
+    has already accepted the cost of running their own infrastructure and
+    storage, so entry / producer / storage caps don't apply.
     """
+    if get_settings().SELF_HOSTED:
+        return
+
     result = await db.execute(select(Tenant).where(Tenant.id == tenant_id))
     tenant = result.scalar_one_or_none()
 
