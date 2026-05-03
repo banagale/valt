@@ -307,6 +307,31 @@ Configure `valt init` with your Tailscale hostname:
 valt init --server https://hostname.tail1234.ts.net
 ```
 
+### Direct LAN exposure (no reverse proxy)
+
+If you want Valt reachable directly on your LAN (typical for home / lab
+deployments where TLS is not yet set up), there are two settings the
+`docker-compose.yml` reads from `.env`:
+
+| Setting | Default | When to override |
+|---|---|---|
+| `HOST_BIND` | `127.0.0.1` (loopback only) | Set to `0.0.0.0` so other devices on the LAN/Tailscale can reach the API. |
+| `SESSION_COOKIE_SECURE` | `true` (HTTPS-only cookie) | Set to `false` if you're serving the dashboard over plain HTTP. Browsers DROP cookies marked `Secure` on HTTP, which makes dashboard logins silently fail to establish a session — login looks like it works (302), but `/cloud/settings` immediately bounces back to `/cloud/login`. |
+
+Example `.env` for a Tailscale-only homeserver running plain HTTP on
+the LAN, fronted by Tailscale's TLS at the edge:
+
+```bash
+HOST_BIND=0.0.0.0
+SESSION_COOKIE_SECURE=false
+ALLOWED_ORIGINS=http://valt.example.lan:8443,https://valt.tail1234.ts.net:8443
+```
+
+If `SESSION_COOKIE_SECURE` stays `true` while `ALLOWED_ORIGINS` contains
+HTTP origins, Valt logs a `WARNING` at startup describing the
+mismatch — check `docker compose logs api` if dashboard logins behave
+oddly.
+
 ---
 
 ## Stripe Billing Setup (Hosted Only)

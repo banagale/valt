@@ -18,6 +18,37 @@ def _configure_test_env() -> None:
     os.environ["ENABLE_DOCS"] = "true"
     os.environ["JWT_TOKEN_EXPIRE_HOURS"] = "1"
     os.environ["LOG_LEVEL"] = "warning"
+    # Tests run over an ASGI transport (no real HTTPS). Marking the session
+    # cookie Secure here would prevent dashboard tests from following the
+    # cookie back. Override the production default to false for tests.
+    os.environ.setdefault("SESSION_COOKIE_SECURE", "false")
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_settings_cache_around_each_test() -> None:
+    """Snapshot env + clear settings cache before each test, restore after.
+
+    Several tests mutate env vars (SELF_HOSTED, ENABLE_REGISTRATION,
+    SESSION_COOKIE_SECURE) and rely on get_settings.cache_clear(). If a
+    test forgets to restore, the leak corrupts later tests. This fixture
+    snapshots and restores the relevant subset.
+    """
+    snapshot_keys = {
+        "SELF_HOSTED",
+        "ENABLE_REGISTRATION",
+        "SESSION_COOKIE_SECURE",
+        "ENABLE_DOCS",
+        "ALLOWED_ORIGINS",
+    }
+    snapshot = {k: os.environ.get(k) for k in snapshot_keys}
+    get_settings.cache_clear()
+    yield
+    for k, v in snapshot.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
     get_settings.cache_clear()
 
 
@@ -33,7 +64,7 @@ def create_test_app() -> FastAPI:
 
     import valt
     from valt.server.middleware.request_id import RequestIDMiddleware
-    from valt.server.routers import auth, billing, health, search, sync
+    from valt.server.routers import account, auth, billing, dashboard, health, search, sync
 
     _configure_test_env()
     settings = get_settings()
@@ -71,9 +102,20 @@ def create_test_app() -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(account.router)
     app.include_router(sync.router)
     app.include_router(search.router)
     app.include_router(billing.router)
+    app.include_router(dashboard.router)
+
+    # Mount static so the dashboard's `<link rel="stylesheet" href="/static/...">`
+    # references don't 404 in tests. Templates pull this URL but tests don't
+    # follow it; FastAPI just needs the route registered.
+    from fastapi.staticfiles import StaticFiles
+    from pathlib import Path
+    static_dir = Path(__file__).resolve().parent.parent / "src" / "valt" / "server" / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     return app
 

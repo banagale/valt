@@ -34,6 +34,25 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     init_sentry()
     logger.info("Valt server starting, version=%s", valt.__version__)
+
+    # Self-check: warn about a common silent footgun where the dashboard
+    # session cookie is marked Secure but the deployment is plain HTTP.
+    # Browsers drop Secure cookies on HTTP, so login appears to succeed
+    # but every subsequent request bounces back to /login. Catching this
+    # at startup is dramatically faster than debugging it via the browser.
+    if settings.SESSION_COOKIE_SECURE and settings.ALLOWED_ORIGINS:
+        origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",")]
+        http_origins = [o for o in origins if o.startswith("http://")]
+        if http_origins:
+            logger.warning(
+                "SESSION_COOKIE_SECURE=true but ALLOWED_ORIGINS contains HTTP "
+                "origins (%s). The dashboard session cookie will be marked "
+                "Secure, which browsers refuse to send over HTTP. Dashboard "
+                "logins will silently fail to establish a session. Set "
+                "SESSION_COOKIE_SECURE=false for HTTP self-hosted deployments.",
+                http_origins,
+            )
+
     yield
     logger.info("Valt server shutting down")
 
