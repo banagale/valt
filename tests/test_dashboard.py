@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import bcrypt
@@ -93,7 +93,7 @@ def _make_scalar(value):
     return result
 
 
-def _mock_db_with_user(user_data: dict | None) -> "Callable":
+def _mock_db_with_user(user_data: dict | None) -> Callable:
     """get_db override that yields a session shaped for the LOGIN flow only.
 
     Use this for tests that POST /cloud/login once. The login handler does:
@@ -119,7 +119,7 @@ def _mock_db_with_user(user_data: dict | None) -> "Callable":
     return _get_db
 
 
-def _mock_db_for_login_then_settings(user_data: dict) -> "Callable":
+def _mock_db_for_login_then_settings(user_data: dict) -> Callable:
     """get_db override that supports the full POST /cloud/login → GET /cloud/settings round trip.
 
     Two distinct request lifecycles share the SAME mock session because
