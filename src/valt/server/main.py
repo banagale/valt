@@ -35,11 +35,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     init_sentry()
     logger.info("Valt server starting, version=%s", valt.__version__)
 
-    # Self-check: warn about a common silent footgun where the dashboard
-    # session cookie is marked Secure but the deployment is plain HTTP.
+    # Best-effort self-check for a silent dashboard-session footgun where
+    # the cookie is marked Secure but the deployment is plain HTTP.
     # Browsers drop Secure cookies on HTTP, so login appears to succeed
-    # but every subsequent request bounces back to /login. Catching this
-    # at startup is dramatically faster than debugging it via the browser.
+    # (302 + Set-Cookie) but every subsequent request bounces to /login.
+    #
+    # Coverage caveat: this check only fires when ALLOWED_ORIGINS contains
+    # at least one explicit `http://` origin. If ALLOWED_ORIGINS is empty
+    # or contains only HTTPS origins, the heuristic cannot detect a plain-
+    # HTTP deployment and stays silent. The deployment guide
+    # (docs/deployment.md "Direct LAN exposure") covers the empty-origin
+    # case explicitly. A future improvement is to derive the deployment
+    # scheme from a dedicated PUBLIC_BASE_URL setting (TBD).
     if settings.SESSION_COOKIE_SECURE and settings.ALLOWED_ORIGINS:
         origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",")]
         http_origins = [o for o in origins if o.startswith("http://")]

@@ -58,12 +58,25 @@ async def _get_optional_user(
     if not user_id or not tenant_id:
         return None
 
+    # Re-validate that the JWT's tenant_id still belongs to this user AND
+    # that both user and tenant are active. Without this re-check, sessions
+    # outlive tenant ownership changes / deactivations: a JWT issued before
+    # the tenant was disabled would continue to authorize dashboard actions
+    # against that tenant's data.
     result = await db.execute(
-        select(User).where(User.id == user_id, User.is_active.is_(True))
+        select(User, Tenant)
+        .join(Tenant, Tenant.owner_id == User.id)
+        .where(
+            User.id == user_id,
+            User.is_active.is_(True),
+            Tenant.id == tenant_id,
+            Tenant.is_active.is_(True),
+        )
     )
-    user = result.scalar_one_or_none()
-    if user is None:
+    row = result.one_or_none()
+    if row is None:
         return None
+    user, _tenant = row
 
     return CurrentUser(user_id=user_id, tenant_id=tenant_id, email=user.email)
 
@@ -96,6 +109,7 @@ async def login_submit(
     request: Request,
     email: str = Form(...),
     password: str = Form(...),
+    _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle login form submission."""
@@ -174,6 +188,7 @@ async def register_submit(
     email: str = Form(...),
     password: str = Form(...),
     confirm_password: str = Form(...),
+    _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle registration form submission."""
@@ -341,8 +356,17 @@ async def revoke_api_key(
     if api_key is None:
         return HTMLResponse(content="<p>Key not found</p>", status_code=404)
 
+    # Carry the tenant scope into the UPDATE statement itself, not just the
+    # SELECT above. This protects against future refactors that drop the
+    # SELECT and against time-of-check / time-of-use windows where a key's
+    # tenant_id could be reassigned between SELECT and UPDATE.
     await db.execute(
-        update(ApiKey).where(ApiKey.id == str(key_uuid)).values(is_active=False)
+        update(ApiKey)
+        .where(
+            ApiKey.id == str(key_uuid),
+            ApiKey.tenant_id == current_user.tenant_id,
+        )
+        .values(is_active=False)
     )
     await db.commit()
 

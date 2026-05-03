@@ -61,50 +61,96 @@ def seeded_user_data() -> dict:
     }
 
 
-def _mock_db_with_user(user_data: dict | None) -> AsyncMock:
-    """Build an AsyncMock get_db that returns a session whose query results
-    look like the dashboard handlers expect.
-
-    user_data=None means "no user found" (returns the missing-user path).
-    """
+def _build_user_and_tenant(user_data: dict | None) -> tuple[object | None, object | None]:
     from valt.server.models import Tenant, User
+    if user_data is None:
+        return None, None
+    user = MagicMock(spec=User)
+    user.id = user_data["user_id"]
+    user.email = user_data["email"]
+    user.hashed_password = user_data["password_hash"]
+    user.is_active = True
+    user.is_verified = True
+    tenant = MagicMock(spec=Tenant)
+    tenant.id = user_data["tenant_id"]
+    tenant.owner_id = user_data["user_id"]
+    tenant.schema_name = user_data["schema_name"]
+    tenant.plan = "free"
+    tenant.is_active = True
+    return user, tenant
 
-    if user_data is not None:
-        user = MagicMock(spec=User)
-        user.id = user_data["user_id"]
-        user.email = user_data["email"]
-        user.hashed_password = user_data["password_hash"]
-        user.is_active = True
-        user.is_verified = True
 
-        tenant = MagicMock(spec=Tenant)
-        tenant.id = user_data["tenant_id"]
-        tenant.owner_id = user_data["user_id"]
-        tenant.schema_name = user_data["schema_name"]
-        tenant.plan = "free"
-        tenant.is_active = True
-    else:
-        user = None
-        tenant = None
+def _make_scalar(value):
+    result = MagicMock()
+    result.scalar_one_or_none = MagicMock(return_value=value)
+    result.scalars = MagicMock(return_value=MagicMock(
+        all=MagicMock(return_value=[]),
+    ))
+    # For the new _get_optional_user query that uses .one_or_none() on a join.
+    result.one_or_none = MagicMock(
+        return_value=value if value is None else (value, getattr(value, "_paired_tenant", None))
+    )
+    return result
 
-    def _make_scalar(value):
-        result = MagicMock()
-        result.scalar_one_or_none = MagicMock(return_value=value)
-        result.scalars = MagicMock(return_value=MagicMock(
-            all=MagicMock(return_value=[]),
-        ))
-        return result
+
+def _mock_db_with_user(user_data: dict | None) -> "Callable":
+    """get_db override that yields a session shaped for the LOGIN flow only.
+
+    Use this for tests that POST /cloud/login once. The login handler does:
+      1. SELECT User by email     -> user (or None)
+      2. SELECT Tenant by owner   -> tenant (or None)
+
+    Tests that follow the cookie back to /cloud/settings need
+    `_mock_db_for_login_then_settings` instead, which models the
+    additional queries the protected page makes.
+    """
+    user, tenant = _build_user_and_tenant(user_data)
+    db = MagicMock()
+    side_effects: list = [_make_scalar(user), _make_scalar(tenant)]
+    # Pad with empty results in case the handler does extra queries.
+    side_effects.extend([_make_scalar(None)] * 8)
+    db.execute = AsyncMock(side_effect=side_effects)
+    db.commit = AsyncMock()
+    db.refresh = AsyncMock()
+
+    async def _get_db():
+        yield db
+
+    return _get_db
+
+
+def _mock_db_for_login_then_settings(user_data: dict) -> "Callable":
+    """get_db override that supports the full POST /cloud/login → GET /cloud/settings round trip.
+
+    Two distinct request lifecycles share the SAME mock session because
+    httpx + ASGITransport runs them sequentially. The mock must serve:
+
+      Request 1 (POST /cloud/login):
+        1. SELECT User by email           -> user
+        2. SELECT Tenant by owner_id      -> tenant
+
+      Request 2 (GET /cloud/settings):
+        3. _get_optional_user JOIN query  -> (user, tenant)  (returned via .one_or_none())
+        4. SELECT ApiKey list             -> []
+
+    A pair-shaped sentinel is used for query #3 because the patched
+    _get_optional_user uses .one_or_none() and expects a tuple. We attach
+    the tenant to the user object so _make_scalar can build the right
+    return shape.
+    """
+    user, tenant = _build_user_and_tenant(user_data)
+    if user is not None:
+        user._paired_tenant = tenant  # consumed by _make_scalar.one_or_none
 
     db = MagicMock()
-    # First call → user lookup; second call → tenant lookup; further calls
-    # for /settings (api keys) → empty.
     db.execute = AsyncMock(side_effect=[
-        _make_scalar(user),
-        _make_scalar(tenant),
+        _make_scalar(user),     # request 1, query 1: login user lookup
+        _make_scalar(tenant),   # request 1, query 2: tenant lookup
+        _make_scalar(user),     # request 2, query 1: _get_optional_user JOIN
+        _make_scalar(None),     # request 2, query 2: api keys SELECT (empty list)
+        _make_scalar(None),     # safety pad
         _make_scalar(None),
-        _make_scalar(None),
-        _make_scalar(None),
-    ] * 4)  # repeat enough times for multi-request tests
+    ])
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
 
@@ -183,6 +229,58 @@ async def test_get_settings_redirects_when_unauthenticated(
     assert resp.status_code in (302, 401), resp.text
 
 
+@pytest.mark.asyncio
+async def test_get_billing_redirects_when_unauthenticated(
+    dashboard_client: AsyncClient,
+) -> None:
+    """GET /cloud/billing without a session bounces to login.
+
+    Smoke test that catches future TemplateResponse / template path regressions
+    on the billing page (which was also affected by the Starlette 1.0 fix).
+    """
+    resp = await dashboard_client.get("/cloud/billing", follow_redirects=False)
+    assert resp.status_code in (302, 401), resp.text
+
+
+@pytest.mark.asyncio
+async def test_get_sync_redirects_when_unauthenticated(
+    dashboard_client: AsyncClient,
+) -> None:
+    """GET /cloud/sync without a session bounces to login.
+
+    Same rationale as the billing smoke above.
+    """
+    resp = await dashboard_client.get("/cloud/sync", follow_redirects=False)
+    assert resp.status_code in (302, 401), resp.text
+
+
+def test_test_app_router_parity_with_production() -> None:
+    """create_test_app() must include every router create_app() includes.
+
+    Regression guard for the bug class that motivated this branch: the
+    dashboard router was missing from the test app, so its 500 errors
+    (Starlette 1.0 + Secure cookie) shipped to main with 144 passing
+    tests. Whenever a new router is added in production, this assertion
+    forces it to also be wired into tests.
+
+    Compares route paths because router objects themselves aren't equal
+    across imports.
+    """
+    from tests.conftest import create_test_app
+    from valt.server.main import create_app
+
+    prod_paths = {r.path for r in create_app().routes if hasattr(r, "path")}
+    test_paths = {r.path for r in create_test_app().routes if hasattr(r, "path")}
+
+    # Allow test app to have extras (e.g. dev /docs, /openapi.json), but
+    # require it to be a SUPERSET of production paths.
+    missing = prod_paths - test_paths
+    assert not missing, (
+        f"create_test_app() is missing {len(missing)} production routes that "
+        f"could harbor untested regressions: {sorted(missing)}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # POST /cloud/login authentication
 # ---------------------------------------------------------------------------
@@ -201,6 +299,7 @@ async def test_post_login_with_valid_credentials_sets_cookie(
             "/cloud/login",
             data={"email": seeded_user_data["email"],
                   "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
         assert resp.status_code == 302, resp.text
@@ -223,10 +322,64 @@ async def test_post_login_with_invalid_password(
             "/cloud/login",
             data={"email": seeded_user_data["email"],
                   "password": "definitely-not-the-password"},
+            headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
         assert resp.status_code == 401, resp.text
         assert "valt_session" not in resp.cookies
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_post_login_rejects_missing_origin(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    seeded_user_data: dict,
+) -> None:
+    """POST /cloud/login without an Origin header is rejected (CSRF).
+
+    The require_same_origin dependency was added in this branch to login
+    and register so cross-site form posts cannot create accounts or
+    establish sessions. This test pins that behavior.
+    """
+    app.dependency_overrides[get_db] = _mock_db_with_user(seeded_user_data)
+    try:
+        resp = await dashboard_client.post(
+            "/cloud/login",
+            data={"email": seeded_user_data["email"],
+                  "password": seeded_user_data["password"]},
+            # NO Origin / Referer headers
+            follow_redirects=False,
+        )
+        assert resp.status_code == 403, (
+            f"expected 403 Forbidden (CSRF) but got {resp.status_code}: "
+            f"{resp.text[:200]}"
+        )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_post_login_rejects_cross_origin(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    seeded_user_data: dict,
+) -> None:
+    """POST /cloud/login with an attacker-chosen Origin is rejected."""
+    app.dependency_overrides[get_db] = _mock_db_with_user(seeded_user_data)
+    try:
+        resp = await dashboard_client.post(
+            "/cloud/login",
+            data={"email": seeded_user_data["email"],
+                  "password": seeded_user_data["password"]},
+            headers={"Origin": "https://evil.example.com"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 403, (
+            f"expected 403 Forbidden (CSRF) but got {resp.status_code}: "
+            f"{resp.text[:200]}"
+        )
     finally:
         app.dependency_overrides.pop(get_db, None)
 
@@ -243,6 +396,7 @@ async def test_login_for_unknown_email(
             "/cloud/login",
             data={"email": "nobody-exists@example.com",
                   "password": "anything-here-1234"},
+            headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
         assert resp.status_code == 401
@@ -274,6 +428,7 @@ async def test_session_cookie_not_secure_when_disabled(
             "/cloud/login",
             data={"email": seeded_user_data["email"],
                   "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
         assert resp.status_code == 302
@@ -302,10 +457,83 @@ async def test_session_cookie_secure_when_enabled(
             "/cloud/login",
             data={"email": seeded_user_data["email"],
                   "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
         assert resp.status_code == 302
         set_cookie_header = resp.headers.get("set-cookie", "")
         assert "Secure" in set_cookie_header
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+# ---------------------------------------------------------------------------
+# Round-trip: prove the cookie ACTUALLY authorizes the next request
+#
+# This is the regression test that would have caught the user-visible
+# bug directly. It is parameterized over SESSION_COOKIE_SECURE and uses
+# httpx's cookie jar to simulate browser behavior:
+#
+# - secure=false (HTTP self-hosted): cookie has no Secure attribute,
+#   the AsyncClient sends it back, /cloud/settings returns 200.
+# - secure=true (hosted/HTTPS): cookie has Secure attribute. httpx's
+#   cookie jar will not send Secure cookies over the test's plain
+#   http://testserver origin, so /cloud/settings receives no cookie
+#   and bounces (302 → /cloud/login). This is the EXACT failure mode
+#   real browsers hit on plain-HTTP deployments.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("secure_value", "expected_settings_status"),
+    [
+        ("false", 200),  # cookie sent → settings authorizes → 200
+        ("true", 302),   # cookie withheld over HTTP → bounce to /cloud/login
+    ],
+)
+async def test_login_then_settings_round_trip_respects_cookie_secure(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    seeded_user_data: dict,
+    secure_value: str,
+    expected_settings_status: int,
+) -> None:
+    """End-to-end: POST /cloud/login → cookie set → GET /cloud/settings.
+
+    Header-only assertions (above) prove the Secure attribute is set
+    correctly. This test goes one step further and proves the BROWSER
+    BEHAVIOR — that the AsyncClient cookie jar mirrors what a real
+    browser does over plain HTTP. With secure=true on plain HTTP the
+    cookie is silently dropped, so /cloud/settings has no session and
+    must bounce to /cloud/login (302).
+    """
+    os.environ["SESSION_COOKIE_SECURE"] = secure_value
+    get_settings.cache_clear()
+    app.dependency_overrides[get_db] = _mock_db_for_login_then_settings(seeded_user_data)
+    try:
+        login_resp = await dashboard_client.post(
+            "/cloud/login",
+            data={"email": seeded_user_data["email"],
+                  "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == 302, login_resp.text
+        # Login succeeded server-side regardless of Secure setting; cookie
+        # delivery to the next request is what differs.
+
+        settings_resp = await dashboard_client.get(
+            "/cloud/settings", follow_redirects=False
+        )
+        assert settings_resp.status_code == expected_settings_status, (
+            f"GET /cloud/settings returned {settings_resp.status_code} for "
+            f"SESSION_COOKIE_SECURE={secure_value}; expected "
+            f"{expected_settings_status}. Body: {settings_resp.text[:200]}"
+        )
+        if expected_settings_status == 302:
+            # The bounce target is /cloud/login (the silent-failure UX
+            # users actually saw before the fix landed).
+            assert settings_resp.headers["location"] == "/cloud/login"
     finally:
         app.dependency_overrides.pop(get_db, None)
