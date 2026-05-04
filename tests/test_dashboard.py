@@ -40,7 +40,7 @@ from valt.server.database import get_db
 
 
 @pytest.fixture(autouse=True)
-def _restore_dashboard_settings_env() -> AsyncGenerator[None]:
+def _restore_dashboard_settings_env() -> Generator[None, None, None]:
     """Snapshot/restore env vars dashboard tests mutate.
 
     Several tests set SESSION_COOKIE_SECURE / ENABLE_REGISTRATION via
