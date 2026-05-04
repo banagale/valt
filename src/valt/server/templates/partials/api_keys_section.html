@@ -6,7 +6,7 @@
     <input type="text" class="form-control form-control-sm font-monospace vlt-key-display"
            id="vlt-new-key-value" value="{{ new_key.full_key }}" readonly />
     <button class="btn btn-outline-secondary btn-sm"
-            onclick="navigator.clipboard.writeText(document.getElementById('vlt-new-key-value').value)"
+            onclick="vltCopyValue('vlt-new-key-value', this)"
             type="button">
       Copy
     </button>
