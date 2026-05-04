@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import AsyncGenerator, Callable
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import bcrypt
@@ -36,6 +37,28 @@ from valt.server.database import get_db
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _restore_dashboard_settings_env() -> AsyncGenerator[None]:
+    """Snapshot/restore env vars dashboard tests mutate.
+
+    Several tests set SESSION_COOKIE_SECURE / ENABLE_REGISTRATION via
+    os.environ and rely on get_settings.cache_clear() to refresh. Without
+    restoration this leaks across tests and creates order-dependent
+    failures, especially under --random-order or repeat runs.
+    """
+    keys = ("ENABLE_REGISTRATION", "SESSION_COOKIE_SECURE")
+    previous = {key: os.environ.get(key) for key in keys}
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -223,6 +246,7 @@ def _mock_db_for_login_then_create_api_key(user_data: dict) -> Callable:
     async def _get_db():
         yield db
 
+    _get_db.mock_session = db  # type: ignore[attr-defined]
     return _get_db
 
 
@@ -644,9 +668,8 @@ async def test_create_api_key_returns_partial_with_new_key(
     """
     os.environ["SESSION_COOKIE_SECURE"] = "false"
     get_settings.cache_clear()
-    app.dependency_overrides[get_db] = _mock_db_for_login_then_create_api_key(
-        seeded_user_data
-    )
+    get_db_override = _mock_db_for_login_then_create_api_key(seeded_user_data)
+    app.dependency_overrides[get_db] = get_db_override
     try:
         login_resp = await dashboard_client.post(
             "/cloud/login",
@@ -677,6 +700,15 @@ async def test_create_api_key_returns_partial_with_new_key(
         assert "mba m5 work" in body, (
             f"response did not echo the submitted key name. Body: {body[:300]}"
         )
+
+        # Persistence assertions: the handler must actually add, commit,
+        # and refresh the new ApiKey. Without these, a regression that
+        # rendered the partial without persisting could still pass the
+        # response-body checks above (vl-79 review iter-01 finding 1).
+        mock_session = cast(Any, get_db_override).mock_session
+        mock_session.add.assert_called_once()
+        mock_session.commit.assert_awaited_once()
+        mock_session.refresh.assert_awaited_once()
     finally:
         app.dependency_overrides.pop(get_db, None)
 
