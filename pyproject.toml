@@ -75,6 +75,9 @@ ignore = ["B008"]  # FastAPI Depends() in function signatures is idiomatic
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = [
+    "network: test requires outbound HTTP access (skipped automatically when offline)",
+]
 
 [tool.mypy]
 python_version = "3.13"

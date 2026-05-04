@@ -33,7 +33,6 @@ from httpx import ASGITransport, AsyncClient
 from valt.server.config import get_settings
 from valt.server.database import get_db
 
-
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -153,6 +152,73 @@ def _mock_db_for_login_then_settings(user_data: dict) -> Callable:
     ])
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+
+    async def _get_db():
+        yield db
+
+    return _get_db
+
+
+def _mock_db_for_login_then_create_api_key(user_data: dict) -> Callable:
+    """get_db override for the POST /cloud/login → POST /cloud/settings/api-keys round trip.
+
+    Models the queries each request makes against the SAME mock session
+    (httpx + ASGITransport runs them sequentially):
+
+      Request 1 (POST /cloud/login):
+        1. SELECT User by email           -> user
+        2. SELECT Tenant by owner_id      -> tenant
+
+      Request 2 (POST /cloud/settings/api-keys):
+        3. _get_optional_user JOIN query  -> (user, tenant)  via .one_or_none()
+        4. SELECT ApiKey list (post-insert refresh) -> [created_key]
+
+    The handler also calls db.add(), db.commit(), db.refresh() — all
+    mocked as no-ops. After db.refresh() we make the new ApiKey instance
+    look "real enough" for template rendering: id, key_id, name,
+    created_at, last_used_at.
+    """
+    from datetime import UTC, datetime
+
+    user, tenant = _build_user_and_tenant(user_data)
+    if user is not None:
+        user._paired_tenant = tenant
+
+    # Container so the mock can hand back the post-insert row in query #4.
+    created: dict[str, object] = {}
+
+    def _make_keys_listing_result():
+        result = MagicMock()
+        result.scalars = MagicMock(return_value=MagicMock(
+            all=MagicMock(return_value=[created["api_key"]] if "api_key" in created else []),
+        ))
+        return result
+
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=[
+        _make_scalar(user),     # request 1, query 1: login user lookup
+        _make_scalar(tenant),   # request 1, query 2: tenant lookup
+        _make_scalar(user),     # request 2, query 1: _get_optional_user JOIN
+        _make_keys_listing_result(),  # request 2, query 2: ApiKey list (lazy)
+        _make_scalar(None),     # safety pad
+    ])
+
+    def _add(obj):
+        # Capture the ApiKey the handler creates so the listing query can
+        # return it. Hydrate the attributes the partial template reads.
+        obj.id = "test-key-uuid-0001"
+        obj.created_at = datetime.now(UTC)
+        obj.last_used_at = None
+        created["api_key"] = obj
+
+    db.add = MagicMock(side_effect=_add)
+    db.commit = AsyncMock()
+
+    async def _refresh(obj):
+        # No-op: _add already populated the attributes the template needs.
+        return None
+
+    db.refresh = AsyncMock(side_effect=_refresh)
 
     async def _get_db():
         yield db
@@ -535,5 +601,143 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
             # The bounce target is /cloud/login (the silent-failure UX
             # users actually saw before the fix landed).
             assert settings_resp.headers["location"] == "/cloud/login"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+# ---------------------------------------------------------------------------
+# POST /cloud/settings/api-keys — create-key flow regression
+#
+# Background (vl-79 / vl-84): the create-key form on /cloud/settings is
+# wired with htmx (`hx-post="/cloud/settings/api-keys"`). When htmx fails
+# to load (the SRI bug) the browser falls back to a native form GET, the
+# POST endpoint is never hit, and no key is created — but every existing
+# test still passed because nothing actually POSTed to this endpoint.
+#
+# These tests pin the server side of that flow:
+#   - happy path returns 200 + the new key embedded in the partial
+#   - missing Origin is rejected (CSRF)
+#   - unauthenticated request returns 401
+#
+# Combined with the SRI tests in test_template_sri.py (which catch the
+# client-side breakage), the two layers together would have prevented
+# vl-79 from shipping.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_api_key_returns_partial_with_new_key(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    seeded_user_data: dict,
+) -> None:
+    """Authenticated POST /cloud/settings/api-keys returns 200 + the new key.
+
+    Exercises the full htmx round trip on the server: login establishes
+    the session cookie, the cookie is sent to /cloud/settings/api-keys,
+    the handler creates the key, persists it, and returns the partial
+    HTML with the new key embedded for the user to copy. This is the
+    test that would have caught vl-79 end-to-end if it had existed —
+    the bug only manifested in the browser, but a server-side test
+    that POSTs to the endpoint at least proves the endpoint itself is
+    reachable and functional.
+    """
+    os.environ["SESSION_COOKIE_SECURE"] = "false"
+    get_settings.cache_clear()
+    app.dependency_overrides[get_db] = _mock_db_for_login_then_create_api_key(
+        seeded_user_data
+    )
+    try:
+        login_resp = await dashboard_client.post(
+            "/cloud/login",
+            data={"email": seeded_user_data["email"],
+                  "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == 302, login_resp.text
+
+        create_resp = await dashboard_client.post(
+            "/cloud/settings/api-keys",
+            data={"name": "mba m5 work"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert create_resp.status_code == 200, create_resp.text
+        assert "text/html" in create_resp.headers["content-type"]
+        body = create_resp.text
+        # The partial returns "Key created: <name>" plus the full key
+        # value (vlt_<hex>_<hex>) in a readonly input. The vlt_ prefix
+        # is the load-bearing assertion: it proves the handler ran the
+        # secrets.token_hex + ApiKey insert path, not just that some
+        # HTML came back.
+        assert "vlt_" in body, (
+            f"response did not contain a generated vlt_ key — handler "
+            f"may not have executed. Body: {body[:300]}"
+        )
+        assert "mba m5 work" in body, (
+            f"response did not echo the submitted key name. Body: {body[:300]}"
+        )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_create_api_key_rejects_missing_origin(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    seeded_user_data: dict,
+) -> None:
+    """POST /cloud/settings/api-keys without Origin is rejected (CSRF).
+
+    Pins require_same_origin on the create-key endpoint so a future
+    refactor cannot silently drop CSRF protection on key creation.
+    """
+    os.environ["SESSION_COOKIE_SECURE"] = "false"
+    get_settings.cache_clear()
+    app.dependency_overrides[get_db] = _mock_db_for_login_then_create_api_key(
+        seeded_user_data
+    )
+    try:
+        login_resp = await dashboard_client.post(
+            "/cloud/login",
+            data={"email": seeded_user_data["email"],
+                  "password": seeded_user_data["password"]},
+            headers={"Origin": "http://testserver"},
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == 302
+
+        create_resp = await dashboard_client.post(
+            "/cloud/settings/api-keys",
+            data={"name": "no-origin"},
+            # NO Origin / Referer headers
+        )
+        assert create_resp.status_code == 403, (
+            f"expected 403 (CSRF) but got {create_resp.status_code}: "
+            f"{create_resp.text[:200]}"
+        )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_create_api_key_unauthenticated_returns_401(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+) -> None:
+    """POST /cloud/settings/api-keys without a session cookie returns 401.
+
+    No login first → no valt_session cookie → _get_optional_user returns
+    None → handler returns 401 with a short HTML body. Pins that the
+    create-key endpoint cannot be invoked anonymously.
+    """
+    app.dependency_overrides[get_db] = _mock_db_with_user(None)
+    try:
+        resp = await dashboard_client.post(
+            "/cloud/settings/api-keys",
+            data={"name": "anon"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert resp.status_code == 401, resp.text
     finally:
         app.dependency_overrides.pop(get_db, None)
