@@ -56,6 +56,39 @@
   <script src="https://unpkg.com/htmx.org@1.9.12/dist/htmx.min.js"
           integrity="sha384-ujb1lZYygJmzgSwoxRggbCHcjc0rB2XoQrxeTUQyRjrOnlCoYta87iKBWq3EsdM2"
           crossorigin="anonymous"></script>
+  <script>
+    // Copy-to-clipboard helper. navigator.clipboard.writeText is gated to
+    // secure contexts (HTTPS or localhost). Self-hosted operators on plain
+    // HTTP LAN access (e.g. http://valt.example.lan:8443) hit "undefined is not an
+    // object" without a fallback. Try the modern API when available, fall
+    // back to document.execCommand('copy') against the readonly input.
+    function vltCopyValue(inputId, btn) {
+      var input = document.getElementById(inputId);
+      if (!input) return;
+      var restore = function() { setTimeout(function() { btn.textContent = 'Copy'; }, 1500); };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(input.value).then(function() {
+          btn.textContent = 'Copied!'; restore();
+        }).catch(function() {
+          vltCopyFallback(input, btn); restore();
+        });
+      } else {
+        vltCopyFallback(input, btn); restore();
+      }
+    }
+    function vltCopyFallback(input, btn) {
+      var wasReadonly = input.hasAttribute('readonly');
+      if (wasReadonly) input.removeAttribute('readonly');
+      input.select();
+      try {
+        var ok = document.execCommand('copy');
+        btn.textContent = ok ? 'Copied!' : 'Select+Copy';
+      } catch (e) {
+        btn.textContent = 'Select+Copy';
+      }
+      if (wasReadonly) input.setAttribute('readonly', '');
+    }
+  </script>
   {% block scripts %}{% endblock %}
 </body>
 </html>
