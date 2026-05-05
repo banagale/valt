@@ -7,8 +7,10 @@ This guide covers deploying Valt in production. Valt runs as two Docker containe
 ## Prerequisites
 
 - Docker and Docker Compose v2
-- A domain name with DNS pointed at your server (for SSL)
-- A reverse proxy (Caddy recommended, nginx as alternative)
+- For public internet deployments: a domain name with DNS pointed at your server
+  and a reverse proxy such as Caddy or nginx
+- For private Tailscale deployments: MagicDNS plus Tailscale HTTPS certificates
+  enabled for the tailnet
 - At least 1 GB RAM and 10 GB disk
 
 ---
@@ -36,7 +38,9 @@ Start the services:
 docker compose up -d
 ```
 
-The server starts at `http://localhost:8443`. Migrations run automatically on startup.
+The server starts at `http://localhost:8443`. The service is plain HTTP even
+though the default port is `8443`; terminate HTTPS with Tailscale Serve or a
+reverse proxy. Migrations run automatically on startup.
 
 Verify it's running:
 
@@ -253,48 +257,89 @@ Alerts to set up:
 
 ---
 
-## Homeserver Setup (Tailscale)
+## Homeserver Setup (LAN HTTP + Tailscale HTTPS)
 
-To run Valt on a home server accessible only over Tailscale:
+For a personal homeserver, the recommended v1 shape is:
 
-1. Install Tailscale on your server: `curl -fsSL https://tailscale.com/install.sh | sh`
-2. Authenticate: `sudo tailscale up`
-3. Note your Tailscale IP (a `100.x.y.z` address)
-4. Configure your reverse proxy to listen on the Tailscale interface only
-5. Set `ALLOWED_ORIGINS` to your Tailscale hostname
+- LAN URL: `http://valt.example.lan:8443`
+- Tailscale URL: `https://valt.tail1234.ts.net`
 
-With MagicDNS enabled in Tailscale, your server is reachable at `https://hostname.tail1234.ts.net`. Tailscale provides TLS certificates for MagicDNS hostnames automatically.
+Valt itself still serves plain HTTP on `8443`. Tailscale Serve terminates HTTPS
+for the MagicDNS hostname and proxies to `http://127.0.0.1:8443`. This avoids
+certificate file management and renewal scripts while giving off-LAN clients a
+normal HTTPS URL.
 
-Configure `valt init` with your Tailscale hostname:
+### Configure Valt For LAN Access
 
-```bash
-valt init --server https://hostname.tail1234.ts.net
-```
-
-### Direct LAN exposure (no reverse proxy)
-
-If you want Valt reachable directly on your LAN (typical for home / lab
-deployments where TLS is not yet set up), there are two settings the
-`docker-compose.yml` reads from `.env`:
+The Docker Compose file reads these settings from `.env`:
 
 | Setting | Default | When to override |
 |---|---|---|
 | `HOST_BIND` | `127.0.0.1` (loopback only) | Set to `0.0.0.0` so other devices on the LAN/Tailscale can reach the API. |
 | `SESSION_COOKIE_SECURE` | `true` (HTTPS-only cookie) | Set to `false` if you're serving the dashboard over plain HTTP. Browsers DROP cookies marked `Secure` on HTTP, which makes dashboard logins silently fail to establish a session — login looks like it works (302), but `/cloud/settings` immediately bounces back to `/cloud/login`. |
 
-Example `.env` for a Tailscale-only homeserver running plain HTTP on
-the LAN, fronted by Tailscale's TLS at the edge:
+Example `.env` for a homeserver that serves LAN HTTP and Tailscale HTTPS:
 
 ```bash
 HOST_BIND=0.0.0.0
 SESSION_COOKIE_SECURE=false
-ALLOWED_ORIGINS=http://valt.example.lan:8443,https://valt.tail1234.ts.net:8443
+ALLOWED_ORIGINS=http://valt.example.lan:8443,https://valt.tail1234.ts.net
 ```
 
 If `SESSION_COOKIE_SECURE` stays `true` while `ALLOWED_ORIGINS` contains
 HTTP origins, Valt logs a `WARNING` at startup describing the
 mismatch — check `docker compose logs api` if dashboard logins behave
 oddly.
+
+### Enable Tailscale HTTPS
+
+Tailscale Serve must be enabled for the tailnet before the server can advertise
+an HTTPS endpoint. Tailscale documents the current command shape in its
+[`tailscale serve` reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+Then run the helper on the homeserver:
+
+```bash
+./scripts/configure-tailscale-https.sh
+```
+
+The helper runs:
+
+```bash
+tailscale serve --yes --bg --https=443 http://127.0.0.1:8443
+```
+
+If Serve is disabled for the tailnet, the helper prints Tailscale's enablement
+URL and exits with code `78`. Open that URL as a tailnet admin, enable Serve,
+then rerun the helper.
+
+Validate both access paths:
+
+```bash
+curl -fsS http://valt.example.lan:8443/api/v1/health
+curl -fsS https://valt.tail1234.ts.net/api/v1/health
+```
+
+Configure clients with the HTTPS Tailscale URL when they may run away from the
+LAN:
+
+```bash
+valt init --server https://valt.tail1234.ts.net
+```
+
+Use the LAN URL only for local-only clients or explicit home/away dual-URL
+configuration:
+
+```bash
+valt init --server http://valt.example.lan:8443
+```
+
+### LAN TLS Decision
+
+`valt.example.lan` remains HTTP-only for v1. The LAN is treated as trusted for this
+personal deployment, and adding TLS for `.lan` would require distributing a
+private CA root or self-signed certificate to every client. Revisit this if the
+LAN becomes less trusted, such as shared guest devices, IoT devices, or broader
+household access.
 
 ---
 
