@@ -341,6 +341,71 @@ private CA root or self-signed certificate to every client. Revisit this if the
 LAN becomes less trusted, such as shared guest devices, IoT devices, or broader
 household access.
 
+### Auto-start Docker on boot (macOS homeserver)
+
+Valt's containers carry `restart: unless-stopped`, so Docker brings them back as
+soon as the daemon is running. On a macOS homeserver running Colima, Colima
+itself does NOT auto-start — after a reboot or VM crash, nothing wakes it back
+up, and clients see the API unreachable until someone runs `colima start`
+manually. The symptom in `colima status` is a confusing
+`dependency check failed for VM: lima not found`, even when `lima` is installed
+and on `PATH`. The real cause is that the colima VM is not running; the error
+text references lima only because the dependency probe is the first thing that
+fires.
+
+Install a LaunchAgent that runs `colima start` at user login. Enable macOS
+automatic login (System Settings > Users & Groups) so the agent fires after an
+unattended reboot. Replace `USERNAME` below with your macOS user name.
+
+`~/Library/LaunchAgents/com.example.colima.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.colima</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/colima</string>
+    <string>start</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key>
+    <string>/Users/USERNAME</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/Library/Logs/colima.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/Library/Logs/colima.launchd.log</string>
+</dict>
+</plist>
+```
+
+The explicit `PATH` is required. Non-interactive shells inherit only
+`/usr/bin:/bin:/usr/sbin:/sbin`, which excludes Homebrew. Colima invokes
+`limactl` by name, so without `/opt/homebrew/bin` in the agent's environment
+it emits the same misleading "lima not found" error described above.
+
+Load the agent:
+
+```bash
+plutil -lint ~/Library/LaunchAgents/com.example.colima.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.example.colima.plist
+launchctl list | grep com.example.colima
+```
+
+Validate end to end by rebooting and confirming `curl http://valt.example.lan:8443/api/v1/health`
+returns `{"status":"ok"}` without manual intervention.
+
 ---
 
 ## Stripe Billing Setup (Hosted Only)
