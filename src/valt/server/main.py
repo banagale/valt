@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
 import valt
-from valt.server.config import get_settings
+from valt.server.config import get_settings, validate_secret_key
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
 from valt.server.monitoring import init_sentry
@@ -67,6 +67,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
+
+    # Refuse to start with a missing, short, or publicly known JWT secret:
+    # anyone who knows the key can forge a dashboard session.
+    validate_secret_key(settings.API_SECRET_KEY)
 
     app = FastAPI(
         title="Valt",

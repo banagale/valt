@@ -7,8 +7,9 @@ services:
     ports:
       - "${HOST_BIND:-127.0.0.1}:8443:8443"
     environment:
-      DATABASE_URL: postgresql+asyncpg://valt:${DB_PASSWORD:-valt}@db:5432/valt
-      API_SECRET_KEY: ${API_SECRET_KEY}
+      DATABASE_URL: postgresql+asyncpg://valt:${DB_PASSWORD:?Set DB_PASSWORD in .env (see .env.example, generate one with openssl rand -hex 24)}@db:5432/valt
+      # Required, 32+ characters. The server refuses to start without it.
+      API_SECRET_KEY: ${API_SECRET_KEY:?Set API_SECRET_KEY in .env (see .env.example, generate one with openssl rand -hex 32)}
       ENABLE_REGISTRATION: ${ENABLE_REGISTRATION:-true}
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
@@ -38,7 +39,7 @@ services:
       - pgdata:/var/lib/postgresql/data
     environment:
       POSTGRES_USER: valt
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-valt}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env (see .env.example, generate one with openssl rand -hex 24)}
       POSTGRES_DB: valt
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U valt"]

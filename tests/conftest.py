@@ -10,10 +10,15 @@ from httpx import ASGITransport, AsyncClient
 
 from valt.server.config import Settings, get_settings
 
+# Explicit, valid (>= 32 chars, not a placeholder) secret. Set at import time
+# because importing valt.server.main builds the app, which validates it.
+TEST_SECRET_KEY = "test-only-secret-key-0123456789abcdef-not-for-production"
+os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
+
 
 def _configure_test_env() -> None:
     """Set environment variables required for test settings and clear the LRU cache."""
-    os.environ.setdefault("API_SECRET_KEY", "test-secret-key-for-tests-only")
+    os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
     os.environ["ENABLE_REGISTRATION"] = "true"
     os.environ["ENABLE_DOCS"] = "true"
     os.environ["JWT_TOKEN_EXPIRE_HOURS"] = "1"
