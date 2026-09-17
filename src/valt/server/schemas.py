@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, EmailStr, Field
+
+from valt.server.services.passwords import validate_new_password
+
+# A password being set (register, change): 8 to 72 UTF-8 bytes.
+NewPassword = Annotated[str, AfterValidator(validate_new_password)]
 
 # ---------------------------------------------------------------------------
 # Auth
@@ -12,7 +18,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 class RegisterRequest(BaseModel):
     email: EmailStr
-    password: str = Field(min_length=8)
+    password: NewPassword
 
 
 class LoginRequest(BaseModel):
