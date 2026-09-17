@@ -68,7 +68,7 @@ class SyncEntryIn(BaseModel):
 
 class SyncPushRequest(BaseModel):
     entries: list[SyncEntryIn]
-    idempotency_key: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=255)
 
 
 class SyncPushResponse(BaseModel):
