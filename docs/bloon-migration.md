@@ -1,7 +1,8 @@
 # bloon Migration to Valt
 
 **Date:** 2026-04-02
-**Status:** Planning (revised after external review)
+**Status:** Implemented. Success Criteria verified 2026-10-19 against the bloon
+client with task content sync; see that section for amendments.
 
 ---
 
@@ -32,7 +33,8 @@ bloon cloud search <query>     # search tasks across all devices
 Under the hood, bloon serializes tasks as Valt entries:
 - `producer`: "bloon"
 - `kind`: "task"
-- `source_id`: bloon task ID (e.g., "bl-42")
+- `source_id`: the task's UUID. (Originally the friendly ID; changed because
+  two offline machines can mint the same friendly ID for different tasks.)
 - `schema_version`: 1 (incremented when bloon's task schema changes)
 - `content`: JSON-serialized task (title, status, priority, done_when, etc.)
 - `metadata`: `{"project": "bloon", "status": "open", "priority": 3}`
@@ -149,18 +151,79 @@ Two devices edit the same task while offline, then both push.
 
 The `metadata` fields enable server-side filtering without parsing `content`. Search queries match against `content` via FTS.
 
+## Content kinds
+
+Task rows are not the whole database. Comments, references, links, move
+aliases, attachment links and attachment bytes travel as their own kinds under
+the same producer: `comment`, `ref`, `link`, `alias`, `task_attachment`,
+`attachment` and `attachment_chunk`. Entries are unique per
+`(producer, source_id)` regardless of kind, so each content `source_id` is
+prefixed with its kind (`comment:<uuid>`, `attachment:<sha256>`, ...). The
+client documents the details in bloon's `docs/cloud-sync.md`.
+
+Server impact: none required. Kinds are free-form, `source_id` stays under 255
+characters, and attachment bytes are hex encoded and chunked so each entry
+stays under the 1 MB content limit. Hex is chosen because the search trigger
+builds a `tsvector` over every entry's content: base64 would yield thousands of
+junk lexemes per blob and can exceed Postgres' 1 MB `tsvector` limit, while a
+hex run is one over-long token that Postgres skips.
+
+Optional server follow-ups, not blocking:
+
+- Skip `search_vector` for `attachment` and `attachment_chunk` entries, which
+  are never useful search results.
+- The push handler recomputes tenant usage with a `SUM(octet_length(content))`
+  over every live entry on each push. With attachment bytes stored, that scan
+  grows with the blob volume; an incremental counter would keep pushes flat.
+
 ---
 
 ## Success Criteria
 
-- [ ] `bloon cloud push` successfully pushes all tasks to Valt
-- [ ] `bloon cloud pull` on a fresh machine restores all tasks
-- [ ] `bloon cloud search "keyword"` returns matching tasks
-- [ ] Round-trip fidelity: push from machine A, pull to machine B, all fields match
-- [ ] Incremental sync: only changed tasks are transferred after initial push
-- [ ] Tombstone sync: deleted tasks propagate correctly
-- [ ] Auto-push: edits are pushed within seconds when cloud is configured
-- [ ] Failed push retry: queued pushes are retried on next invocation
-- [ ] Full resync: cursor=0 pull rebuilds local state from server
-- [ ] Schema evolution: new bloon fields handled gracefully with old entries
-- [ ] Dropbox symlink can be removed without data loss
+Verified 2026-10-19 against the bloon client's content-sync change. Evidence is
+bloon's test suite (`tests/test_cloud_content_sync.py` runs the real client
+against an in-process server with this server's upsert, tombstone and paging
+rules). Amendments are marked.
+
+- [x] `bloon cloud push` successfully pushes all tasks to Valt. It also pushes
+  queued content, paced to the push rate limit.
+- [x] `bloon cloud pull` on a fresh machine restores all tasks, and since the
+  content kinds landed, their comments, references, links, aliases and
+  attachments.
+- [ ] ~~`bloon cloud search "keyword"` returns matching tasks~~ **Dropped from
+  this migration.** The bloon CLI never shipped a `cloud search` command; local
+  `bloon search` covers the use. Server-side search remains available to other
+  clients.
+- [x] Round-trip fidelity: push from machine A, pull to machine B, all fields
+  match. **Amended:** "all fields" means every synced table (tasks, comments,
+  refs, links, aliases, attachment links, attachment bytes) compares equal.
+  Known exception: five task-row columns (`session_id`, `session_source`,
+  `state_reason`, `expectations`, `started_at`) are not yet in the task
+  serializer; bloon's `sync_registry.py` lists them as a gap and a test fails
+  once they travel, so the list cannot go stale. Tables that are machine-local
+  by decision (projects, activity log, sessions, work log, queue, focus) are
+  listed there with reasons.
+- [x] Incremental sync: only changed tasks are transferred after initial push.
+  Task rows by `updated_at` watermark, content by a trigger-maintained outbox.
+- [x] Tombstone sync: deleted tasks propagate correctly, and so do deleted
+  comments, refs, links, attachment links and aliases. Content of a deleted
+  task is removed by the task tombstone on every peer.
+- [x] Auto-push: edits are pushed when cloud is configured. **Amended:** at the
+  end of the command that made them, not "within seconds" by a background
+  process; bloon has no daemon. Large attachments and backlogs over 100 rows
+  wait for the paced manual push.
+- [x] Failed push retry: pushes are retried on the next invocation with
+  exponential backoff. **Amended:** there is no queue table; pending work is
+  derived from the watermark and the outbox.
+- [x] Full resync: cursor=0 pull rebuilds local state from server, including
+  content.
+- [x] Schema evolution: new bloon fields handled gracefully with old entries.
+  Task payloads are read with defaults for missing fields; content entries
+  carry `schema_version` 1 and unknown kinds are never requested by older
+  clients (they filter on `kind=task`).
+- [x] Dropbox symlink can be removed without data loss, **once every machine
+  has run `bloon cloud pull` and `bloon cloud backfill`** with a content-sync
+  client. Until then each machine's comments and attachments exist only on
+  that machine. Machine-local exceptions by decision: the tables above, and
+  external attachment files over `BLOON_SYNC_MAX_ATTACHMENT_BYTES` (64 MiB by
+  default), which peers see as missing.
