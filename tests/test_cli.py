@@ -338,3 +338,25 @@ def test_search_with_results(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "claude" in result.output
+
+
+def test_init_non_interactive_flags(tmp_path: Path) -> None:
+    """--server and --key skip both prompts and are what gets saved."""
+    mock_health = MagicMock()
+    mock_health.version = "0.1.0"
+    runner = make_runner()
+    with (
+        patch("valt.cli.save_config") as mock_save,
+        patch("valt.cli.default_config_path", return_value=tmp_path / "config.json"),
+        patch("valt.cli.Valt") as mock_valt_cls,
+    ):
+        mock_instance = MagicMock()
+        mock_instance.health.return_value = mock_health
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
+        mock_valt_cls.return_value = mock_instance
+        result = runner.invoke(cli, ["init", "--server", "https://valt.example.com/", "--key", "vlt_test_key"])
+
+    assert result.exit_code == 0, result.output
+    mock_valt_cls.assert_called_once_with(api_key="vlt_test_key", base_url="https://valt.example.com")
+    mock_save.assert_called_once_with({"server_url": "https://valt.example.com", "api_key": "vlt_test_key"})

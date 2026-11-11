@@ -46,12 +46,17 @@ def cli() -> None:
 
 
 @cli.command()
-def init() -> None:
-    """Interactive setup: configure server URL and API key."""
+@click.option("--server", "server_opt", default=None, help="Server URL. Prompted for when omitted.")
+@click.option("--key", "key_opt", default=None, help="API key. Prompted for (hidden input) when omitted.")
+def init(server_opt: str | None, key_opt: str | None) -> None:
+    """Interactive setup: configure server URL and API key.
+
+    Pass --server and --key (or VALT_API_KEY) to run without prompts.
+    """
     console.print(Panel("[bold]Valt Setup[/bold]", expand=False))
 
-    server_url = click.prompt("Server URL", default="https://valt.example.com").rstrip("/")
-    api_key = click.prompt("API key", hide_input=True)
+    server_url = (server_opt or click.prompt("Server URL", default="https://valt.example.com")).rstrip("/")
+    api_key = key_opt or click.prompt("API key", hide_input=True)
 
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
 
