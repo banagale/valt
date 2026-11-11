@@ -7,11 +7,11 @@
 
 ## 1. What is Valt?
 
-Valt is a hosted cloud sync platform for CLI tools. Any developer who builds a CLI tool that stores data locally (SQLite, JSON, config files) can use Valt to add cloud sync: push data up, pull it down on another machine, search across it.
+Valt is a self-hostable cloud sync platform for CLI tools. Any developer who builds a CLI tool that stores data locally (SQLite, JSON, config files) can use Valt to add cloud sync: push data up, pull it down on another machine, search across it.
 
-The first product built on Valt is **bloon cloud**, a paid sync offering for the bloon task management CLI. But the platform is generic. The API does not know or care what kind of data is being synced.
+Its first client is the bloon task management CLI. But the platform is generic. The API does not know or care what kind of data is being synced.
 
-**Business model:** Hosted SaaS at valt.example.com. Free tier with limits, paid tier via Stripe. The codebase is open-source and can be self-hosted via Docker Compose, but self-hosting is not a first-class product offering in v1. The focus is the hosted service.
+**Deployment model:** self-hosted with Docker Compose. Optional Stripe billing and plan limits exist in the code for operators who want to run a paid instance; `SELF_HOSTED=true` bypasses plan limits.
 
 ---
 
@@ -335,16 +335,12 @@ Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
 - Sentry for error monitoring (opt-in via SENTRY_DSN)
 - Structured JSON logging in production (LOG_FORMAT=json)
 
-### Deploy script
-`scripts/deploy.sh` -- SSH to server, pull latest, rebuild, health check, rollback on failure.
-
 ### Backups (CRITICAL)
 - **Automated PostgreSQL backups:** `pg_dump` via cron, daily at minimum
 - **Backup storage:** encrypted, off-site (S3 or similar). Not on the same volume as the DB.
 - **Backup verification:** weekly restore drill to a test instance (automated via script)
 - **Backup retention:** 30 days of daily snapshots, 12 months of monthly snapshots
-- Script: `scripts/backup.sh` -- pg_dump, encrypt with GPG, upload to storage
-- Script: `scripts/restore.sh` -- download, decrypt, pg_restore to fresh DB, verify
+- Procedure: `pg_dump` piped through gzip and GPG; restore with `psql` (see docs/deployment.md)
 
 ### Migration safety
 - All Alembic migrations must have both `upgrade()` and `downgrade()` functions
@@ -460,12 +456,8 @@ valt/
     design-spec.md                  # This file
   scripts/
     stripe_setup.py                 # Create Stripe products/prices
-    deploy.sh                       # SSH deploy with health check + rollback
-    backup.sh                       # pg_dump + encrypt + upload
-    restore.sh                      # download + decrypt + pg_restore + verify
   Dockerfile
   docker-compose.yml
-  docker-compose.prod.yml
   entrypoint.sh
   pyproject.toml
   .env.example

@@ -105,11 +105,7 @@ tests/
   test_template_sri.py            # Subresource integrity of CDN assets
 
 scripts/
-  backup.sh                       # pg_dump + GPG encryption
-  restore.sh                      # GPG decrypt + pg_restore
-  deploy.sh                       # SSH deployment with health check + rollback
   stripe_setup.py                 # Stripe product/price creation
-  configure-tailscale-https.sh    # Optional Tailscale HTTPS front end
 ```
 
 ## Development

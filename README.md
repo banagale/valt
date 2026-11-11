@@ -29,7 +29,7 @@ The server runs with Docker Compose:
 ```bash
 git clone https://github.com/banagale/valt && cd valt
 cp .env.example .env
-# Edit .env: set DB_PASSWORD, and set API_SECRET_KEY to the output of `openssl rand -hex 32`
+# Edit .env: set DB_PASSWORD (openssl rand -hex 24) and API_SECRET_KEY (openssl rand -hex 32)
 docker compose up -d
 curl http://localhost:8443/api/v1/health
 ```
@@ -46,7 +46,7 @@ See [docs/deployment.md](docs/deployment.md) for production setup with a reverse
 
 ## Usage
 
-`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file.
+`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file. There is no default server: `valt init` needs `--server` (or asks for it), and a config without a server URL fails with a message saying how to set one.
 
 All commands accept `-h` / `--help`.
 
@@ -128,7 +128,7 @@ with Valt(api_key="vlt_...", base_url="https://valt.example.com") as client:
         print(entry.change_seq, entry.source_id)
 ```
 
-`Valt.from_config()` reads the file `valt init` writes; `Valt.from_env()` reads `VALT_API_KEY` and `VALT_BASE_URL`. `client.sync.iter_pull()` pages through everything, and `FileCursorStore` persists a cursor between runs. See [docs/sdk/design-client-sdk.md](docs/sdk/design-client-sdk.md) for the design.
+There is no default server: pass `base_url` explicitly. `Valt.from_config()` reads the file `valt init` writes; `Valt.from_env()` reads `VALT_API_KEY` and `VALT_BASE_URL` (both required). A missing URL raises `ValtError` saying how to set one. `client.sync.iter_pull()` pages through everything, and `FileCursorStore` persists a cursor between runs. See [docs/sdk/design-client-sdk.md](docs/sdk/design-client-sdk.md) for the design.
 
 ## API
 
@@ -163,8 +163,8 @@ Server settings come from environment variables; with Docker Compose, set them i
 
 | Variable | Compose default | Description |
 |----------|-----------------|-------------|
-| `DB_PASSWORD` | `valt` | PostgreSQL password for the `valt` user. Change it. |
-| `API_SECRET_KEY` | (empty) | JWT signing secret. Required; generate with `openssl rand -hex 32`. |
+| `DB_PASSWORD` | (required) | PostgreSQL password for the `valt` user; compose refuses to start without it. Generate with `openssl rand -hex 24`. |
+| `API_SECRET_KEY` | (required) | JWT signing secret, 32+ characters. The server refuses to start when it is empty, short, or a known placeholder. Generate with `openssl rand -hex 32`. |
 | `ENABLE_REGISTRATION` | `true` | Allow new sign-ups. Turn off once your account exists. |
 | `SELF_HOSTED` | `true` | Bypasses plan limits. |
 | `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |

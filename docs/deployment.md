@@ -63,14 +63,11 @@ Key variables for production:
 # Strong random secret for JWT signing
 API_SECRET_KEY=<output of: openssl rand -hex 32>
 
-# Stronger database password
-DB_PASSWORD=<strong-random-password>
+# Database password (required)
+DB_PASSWORD=<output of: openssl rand -hex 24>
 
 # Disable new registrations after you have your account
 ENABLE_REGISTRATION=false
-
-# Set to json for structured logs (easier to parse with log aggregators)
-LOG_FORMAT=json
 
 # Your domain for CORS (comma-separated if multiple)
 ALLOWED_ORIGINS=https://valt.yourdomain.com
@@ -79,13 +76,13 @@ ALLOWED_ORIGINS=https://valt.yourdomain.com
 ENABLE_DOCS=false
 ```
 
-### 2. Docker Compose for production
-
-`docker-compose.prod.yml` is an override layered on `docker-compose.yml`: it switches logs to JSON and stops publishing the database port. Pass both files:
+### 2. Start the stack
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+docker compose up -d
 ```
+
+The base `docker-compose.yml` does not publish the database port, and binds the API to `127.0.0.1` unless you set `HOST_BIND`.
 
 ### 3. Reverse proxy with SSL
 
@@ -141,72 +138,40 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `DB_PASSWORD` | Yes | `valt` | PostgreSQL password |
-| `API_SECRET_KEY` | Yes | | JWT signing secret |
+| `DB_PASSWORD` | Yes | | PostgreSQL password; compose refuses to start without it |
+| `API_SECRET_KEY` | Yes | | JWT signing secret, 32+ characters; the server refuses to start when it is empty, short, or a known placeholder |
 | `ENABLE_REGISTRATION` | No | `true` | Allow new sign-ups |
 | `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
 | `ALLOWED_ORIGINS` | No | | CORS allowed origins (comma-separated) |
 | `LOG_LEVEL` | No | `info` | Log level |
-| `LOG_FORMAT` | No | `text` | `text` or `json` |
 | `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session duration |
 | `STRIPE_SECRET_KEY` | No | | Stripe secret key |
 | `STRIPE_WEBHOOK_SECRET` | No | | Stripe webhook signing secret |
 | `SELF_HOSTED` | No | `true` | Disables billing features |
 | `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry |
 | `SENTRY_DSN` | No | | Sentry DSN |
-| `BACKUP_PASSPHRASE_FILE` | No | `/opt/valt/.backup-passphrase` | GPG passphrase file path |
 
 ---
 
 ## Backups
 
-Backups are critical. Never skip this step before accepting real user data.
-
-### Automated backup script
-
-The `scripts/backup.sh` script dumps PostgreSQL, encrypts it with GPG, and uploads to off-site storage.
-
-Set up the passphrase file:
+Back up before accepting real data. All state lives in the `db` service, so a logical dump is enough:
 
 ```bash
-# Create passphrase file (not on the same volume as the DB)
-echo "your-strong-passphrase" > /opt/valt/.backup-passphrase
-chmod 600 /opt/valt/.backup-passphrase
+# Dump, compress and encrypt (keep the passphrase file off the database volume)
+docker compose exec -T db pg_dump -U valt valt | gzip \
+  | gpg --symmetric --batch --passphrase-file /path/to/backup-passphrase \
+  -o "valt_$(date +%Y%m%d_%H%M%S).sql.gz.gpg"
 ```
 
-Update `BACKUP_PASSPHRASE_FILE` in `.env` to point to this file.
-
-Run a backup manually:
-
-```bash
-./scripts/backup.sh
-```
-
-Schedule daily backups via cron:
-
-```bash
-# Edit crontab
-crontab -e
-
-# Add: run backup at 2am daily
-0 2 * * * /path/to/valt/scripts/backup.sh >> /var/log/valt-backup.log 2>&1
-```
+Schedule it with cron or a systemd timer, keep copies off the server, and test a restore regularly.
 
 ### Restore
 
-To restore from a backup:
-
 ```bash
-./scripts/restore.sh <backup-file>
+gpg --decrypt --batch --passphrase-file /path/to/backup-passphrase BACKUP.sql.gz.gpg \
+  | gunzip | docker compose exec -T db psql -U valt valt
 ```
-
-The restore script downloads, decrypts, and restores the database, then verifies the restore succeeded.
-
-**Backup retention target:**
-- 30 days of daily snapshots
-- 12 months of monthly snapshots
-
-Store backups off-site (S3, Backblaze, etc.). Do not store backups on the same server or volume as the database.
 
 ---
 
@@ -234,21 +199,14 @@ docker compose exec api alembic check
 
 ## Deploying updates
 
-The deploy script handles pulling the latest code, rebuilding, running migrations, verifying health, and rolling back on failure:
-
-```bash
-./scripts/deploy.sh user@your-server
-```
-
-For manual deploys:
-
 ```bash
 git pull
 docker compose build api
-docker compose up -d api
-# Verify
+docker compose up -d api      # migrations run on startup
 curl https://valt.yourdomain.com/api/v1/health
 ```
+
+Take a backup first; to roll back, check out the previous release and repeat.
 
 ---
 
@@ -365,14 +323,14 @@ SELF_HOSTED=false
 
 ```bash
 docker compose exec api alembic downgrade -1
-# If data-destructive, restore from backup:
-./scripts/restore.sh <last-good-backup>
+# If data-destructive, restore the last good backup (see Backups > Restore)
 ```
 
 **Database volume lost**
 
 ```bash
-./scripts/restore.sh <latest-backup>
+docker compose up -d db
+# restore the latest backup (see Backups > Restore), then
 docker compose up -d
 curl https://yourdomain.com/api/v1/health
 ```
