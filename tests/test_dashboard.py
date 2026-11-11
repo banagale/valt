@@ -682,7 +682,7 @@ async def test_create_api_key_returns_partial_with_new_key(
 
         create_resp = await dashboard_client.post(
             "/cloud/settings/api-keys",
-            data={"name": "mba m5 work"},
+            data={"name": "example key"},
             headers={"Origin": "http://testserver"},
         )
         assert create_resp.status_code == 200, create_resp.text
@@ -697,7 +697,7 @@ async def test_create_api_key_returns_partial_with_new_key(
             f"response did not contain a generated vlt_ key — handler "
             f"may not have executed. Body: {body[:300]}"
         )
-        assert "mba m5 work" in body, (
+        assert "example key" in body, (
             f"response did not echo the submitted key name. Body: {body[:300]}"
         )
 
