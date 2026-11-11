@@ -40,6 +40,10 @@ services:
       POSTGRES_USER: valt
       POSTGRES_PASSWORD: ${DB_PASSWORD:-valt}
       POSTGRES_DB: valt
+      # postgres:18 images default PGDATA to /var/lib/postgresql/18/docker and
+      # refuse to start when a volume is mounted at the old data path. Pin the
+      # data directory to the mounted volume so fresh and existing installs work.
+      PGDATA: /var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U valt"]
       interval: 10s
