@@ -6,8 +6,8 @@ import secrets
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 import bcrypt
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,7 @@ from valt.server.schemas import (
     LoginResponse,
     RegisterRequest,
 )
+from valt.server.services.passwords import hash_password, verify_password
 from valt.server.services.tenant import create_tenant
 
 logger = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ async def register(
         )
 
     # Create user
-    hashed = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt(rounds=12)).decode()
+    hashed = hash_password(body.password)
     user = User(email=body.email, hashed_password=hashed)
     db.add(user)
     await db.flush()  # Get user.id assigned
@@ -136,7 +137,7 @@ async def login(
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
 
-    if user is None or not bcrypt.checkpw(body.password.encode(), user.hashed_password.encode()):
+    if user is None or not verify_password(body.password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",

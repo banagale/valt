@@ -363,7 +363,7 @@ def _build_idempotency_app(
         yield mock_session
 
     # Patch check_push_limits to no-op (avoids complex Tenant object mocking)
-    async def mock_check_push_limits(db, tenant_id, schema_name, entry_count, batch_producers=None):
+    async def mock_check_push_limits(*args, **kwargs):
         pass
 
     test_app.dependency_overrides[get_api_key_auth] = mock_auth
@@ -457,3 +457,85 @@ async def test_push_without_idempotency_key_proceeds_normally() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["created"] == 1
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/sync/push - ordering relative to the advisory lock
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_push_takes_lock_before_idempotency_and_plan_checks(monkeypatch) -> None:
+    """Idempotency lookup and plan-limit checks must run under the tenant lock.
+
+    Mocked DB: this asserts call ORDER only, it does not exercise a real race.
+    """
+    import valt.server.routers.sync as sync_mod
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    events: list[str] = []
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = "tenant_test"
+    mock_result.mappings.return_value.first.return_value = None
+    mock_result.mappings.return_value.one.return_value = {"entry_count": 1, "storage_bytes": 5}
+
+    async def mock_execute(query, *args, **kwargs):
+        sql = str(query)
+        if "pg_advisory_xact_lock" in sql:
+            events.append("lock")
+        elif "sync_idempotency" in sql:
+            events.append("idempotency")
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = None
+            return result
+        return mock_result
+
+    session = AsyncMock()
+    session.execute = mock_execute
+    session.add = MagicMock()
+
+    limit_kwargs: dict = {}
+
+    async def record_limits(*args, **kwargs):
+        events.append("limits")
+        limit_kwargs.update(kwargs)
+
+    monkeypatch.setattr(sync_mod, "check_push_limits", record_limits)
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    async def mock_get_db():
+        yield session
+
+    app = create_test_app()
+    app.dependency_overrides[get_api_key_auth] = mock_auth
+    app.dependency_overrides[get_db] = mock_get_db
+
+    entries = [
+        _make_entry(source_id="a", content="hello"),
+        {**_make_entry(source_id="b", content="ignored"), "is_deleted": True},
+    ]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        resp = await ac.post(
+            "/api/v1/sync/push", json={"entries": entries, "idempotency_key": "k1"}
+        )
+
+    assert resp.status_code == 200, resp.text
+    assert events == ["lock", "idempotency", "limits"]
+    # Tombstones add no storage and are not candidate new entries.
+    assert limit_kwargs["incoming_bytes"] == len(b"hello")
+    assert limit_kwargs["live_pairs"] == [("test-producer", "a")]
+
+
+@pytest.mark.asyncio
+async def test_push_rejects_overlong_idempotency_key(sync_client: AsyncClient) -> None:
+    """The column is VARCHAR(255); a longer key must be a 422, not a DB error."""
+    response = await sync_client.post(
+        "/api/v1/sync/push",
+        json={"entries": [_make_entry()], "idempotency_key": "k" * 256},
+    )
+    assert response.status_code == 422

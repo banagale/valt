@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -259,10 +260,22 @@ async def stripe_webhook(
     return {"status": "ok"}
 
 
+def _event_object(event: Any) -> dict[str, Any]:
+    """Return event.data.object as a plain dict.
+
+    stripe.Webhook.construct_event returns StripeObject instances, which
+    support item access but have no dict-style ``.get`` (stripe >= 15).
+    """
+    obj = event["data"]["object"]
+    if hasattr(obj, "to_dict"):
+        return dict(obj.to_dict())
+    return dict(obj)
+
+
 async def _handle_checkout_completed(event: dict, db: AsyncSession) -> None:
     """Handle checkout.session.completed: upgrade tenant to pro."""
-    session = event["data"]["object"]
-    tenant_id = session.get("metadata", {}).get("tenant_id")
+    session = _event_object(event)
+    tenant_id = (session.get("metadata") or {}).get("tenant_id")
     customer_id = session.get("customer")
 
     if not tenant_id:
@@ -280,7 +293,7 @@ async def _handle_checkout_completed(event: dict, db: AsyncSession) -> None:
 
 async def _handle_subscription_updated(event: dict, db: AsyncSession) -> None:
     """Handle customer.subscription.updated: sync plan status."""
-    subscription = event["data"]["object"]
+    subscription = _event_object(event)
     customer_id = subscription.get("customer")
     sub_status = subscription.get("status")
 
@@ -313,7 +326,7 @@ async def _handle_subscription_updated(event: dict, db: AsyncSession) -> None:
 
 async def _handle_subscription_deleted(event: dict, db: AsyncSession) -> None:
     """Handle customer.subscription.deleted: downgrade tenant to free."""
-    subscription = event["data"]["object"]
+    subscription = _event_object(event)
     customer_id = subscription.get("customer")
 
     if not customer_id:
@@ -336,7 +349,7 @@ async def _handle_subscription_deleted(event: dict, db: AsyncSession) -> None:
 
 async def _handle_payment_failed(event: dict, db: AsyncSession) -> None:
     """Handle invoice.payment_failed: log the failure."""
-    invoice = event["data"]["object"]
+    invoice = _event_object(event)
     customer_id = invoice.get("customer")
 
     result = await db.execute(

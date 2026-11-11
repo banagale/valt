@@ -82,6 +82,41 @@ async def sync_push(
     if len(entries) == 0:
         return SyncPushResponse(created=0, updated=0, skipped=0, deleted=0)
 
+    # --- Validate individual entries ---
+    seen_pairs: set[tuple[str, str]] = set()
+    for i, entry in enumerate(entries):
+        if not entry.producer or not entry.source_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Entry {i}: producer and source_id are required",
+            )
+
+        if len(entry.content) > MAX_CONTENT_SIZE:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Entry {i}: content exceeds max size ({MAX_CONTENT_SIZE} bytes)",
+            )
+
+        pair = (entry.producer, entry.source_id)
+        if pair in seen_pairs:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Entry {i}: duplicate (producer, source_id) pair in batch",
+            )
+        seen_pairs.add(pair)
+
+    # --- Resolve tenant schema ---
+    schema = await get_tenant_schema(db, auth.tenant_id)
+
+    # --- Acquire advisory lock for this tenant ---
+    # Everything that reads state a concurrent push can change (idempotency
+    # rows, usage counters) happens after this point. Checked before the lock,
+    # two concurrent retries with one idempotency key both miss, both apply,
+    # and the second dies on the uq_sync_idempotency constraint; two
+    # concurrent pushes can also both pass the plan limits.
+    lock_id = _advisory_lock_id(auth.tenant_id)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
+
     # --- Idempotency check ---
     req_hash: str | None = None
     if body.idempotency_key:
@@ -109,39 +144,18 @@ async def sync_push(
                 detail="Idempotency key reused with different request body",
             )
 
-    # --- Validate individual entries ---
-    seen_pairs: set[tuple[str, str]] = set()
-    for i, entry in enumerate(entries):
-        if not entry.producer or not entry.source_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Entry {i}: producer and source_id are required",
-            )
-
-        if len(entry.content) > MAX_CONTENT_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Entry {i}: content exceeds max size ({MAX_CONTENT_SIZE} bytes)",
-            )
-
-        pair = (entry.producer, entry.source_id)
-        if pair in seen_pairs:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Entry {i}: duplicate (producer, source_id) pair in batch",
-            )
-        seen_pairs.add(pair)
-
-    # --- Resolve tenant schema ---
-    schema = await get_tenant_schema(db, auth.tenant_id)
-
-    # --- Check plan limits before acquiring lock ---
+    # --- Check plan limits ---
     batch_producers = {e.producer for e in entries}
-    await check_push_limits(db, auth.tenant_id, schema, len(entries), batch_producers)
-
-    # --- Acquire advisory lock for this tenant ---
-    lock_id = _advisory_lock_id(auth.tenant_id)
-    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
+    live = [e for e in entries if not e.is_deleted]
+    await check_push_limits(
+        db,
+        auth.tenant_id,
+        schema,
+        len(live),
+        batch_producers,
+        incoming_bytes=sum(len(e.content.encode()) for e in live),
+        live_pairs=[(e.producer, e.source_id) for e in live],
+    )
 
     # --- Process entries ---
     created = 0

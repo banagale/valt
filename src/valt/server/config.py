@@ -9,7 +9,8 @@ class Settings(BaseSettings):
     """Valt server configuration via environment variables."""
 
     DATABASE_URL: str = "postgresql+asyncpg://valt:valt@localhost:5432/valt"
-    API_SECRET_KEY: str = "dev-secret-change-me"
+    # No usable default: validate_secret_key() rejects this at startup.
+    API_SECRET_KEY: str = ""
     ENABLE_REGISTRATION: bool = False
     ENABLE_DOCS: bool = False
     SELF_HOSTED: bool = False
@@ -25,6 +26,27 @@ class Settings(BaseSettings):
     ERROR_MONITORING_ENABLED: bool = False
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+
+
+MIN_SECRET_KEY_LENGTH = 32
+
+# Values that have shipped in this repo (old default, .env.example). They are
+# public, so a JWT signed with one can be forged by anyone.
+PLACEHOLDER_SECRET_KEYS = frozenset({"dev-secret-change-me", "change-me-in-production"})
+
+
+def validate_secret_key(secret: str) -> None:
+    """Raise RuntimeError unless API_SECRET_KEY is safe to sign sessions with."""
+    hint = "Set API_SECRET_KEY to a random value, e.g. `openssl rand -hex 32`."
+    if not secret.strip():
+        raise RuntimeError(f"API_SECRET_KEY is not set. {hint}")
+    if secret.strip() in PLACEHOLDER_SECRET_KEYS:
+        raise RuntimeError(f"API_SECRET_KEY is a known placeholder value. {hint}")
+    if len(secret) < MIN_SECRET_KEY_LENGTH:
+        raise RuntimeError(
+            f"API_SECRET_KEY is too short ({len(secret)} characters, "
+            f"minimum {MIN_SECRET_KEY_LENGTH}). {hint}"
+        )
 
 
 @lru_cache

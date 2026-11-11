@@ -100,3 +100,57 @@ async def test_startup_silent_when_secure_cookie_disabled(
     matching = [r for r in caplog.records
                 if "SESSION_COOKIE_SECURE=true" in r.getMessage()]
     assert not matching
+
+
+# ---------------------------------------------------------------------------
+# API_SECRET_KEY fail-fast: the app must refuse to start with a JWT signing
+# key that is missing, short, or publicly known.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("secret", "fragment"),
+    [
+        ("", "not set"),
+        ("   ", "not set"),
+        ("dev-secret-change-me", "placeholder"),
+        ("change-me-in-production", "placeholder"),
+        ("a" * 31, "too short"),
+    ],
+)
+def test_create_app_refuses_unsafe_secret(
+    monkeypatch: pytest.MonkeyPatch, secret: str, fragment: str
+) -> None:
+    monkeypatch.setenv("API_SECRET_KEY", secret)
+    get_settings.cache_clear()
+
+    from valt.server.main import create_app
+
+    with pytest.raises(RuntimeError, match="API_SECRET_KEY") as excinfo:
+        create_app()
+    assert fragment in str(excinfo.value)
+    get_settings.cache_clear()
+
+
+def test_create_app_refuses_when_secret_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no env var at all there is no usable built-in default."""
+    from valt.server.config import Settings
+    from valt.server.main import create_app
+
+    monkeypatch.delenv("API_SECRET_KEY", raising=False)
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+
+    with pytest.raises(RuntimeError, match="API_SECRET_KEY is not set"):
+        create_app()
+    get_settings.cache_clear()
+
+
+def test_create_app_accepts_strong_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_SECRET_KEY", "f" * 32)
+    get_settings.cache_clear()
+
+    from valt.server.main import create_app
+
+    assert create_app() is not None
+    get_settings.cache_clear()

@@ -5,7 +5,6 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-import bcrypt
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +13,8 @@ from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import CurrentUser, get_current_user
 from valt.server.models import DeletedTenant, Tenant, User
 from valt.server.routers.auth import require_same_origin
+from valt.server.schemas import NewPassword
+from valt.server.services.passwords import hash_password, verify_password
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ class AccountResponse(BaseModel):
 
 class AccountUpdateRequest(BaseModel):
     email: EmailStr | None = None
-    password: str | None = None
+    password: NewPassword | None = None
     current_password: str
 
 
@@ -113,7 +114,7 @@ async def update_account(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     # Verify current password before any changes
-    if not bcrypt.checkpw(body.current_password.encode(), user.hashed_password.encode()):
+    if not verify_password(body.current_password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Current password is incorrect",
@@ -133,7 +134,7 @@ async def update_account(
         logger.info("Account email update: user=%s", current_user.user_id)
 
     if body.password is not None:
-        updates["hashed_password"] = bcrypt.hashpw(body.password.encode(), bcrypt.gensalt(rounds=12)).decode()
+        updates["hashed_password"] = hash_password(body.password)
         logger.info("Account password update: user=%s", current_user.user_id)
 
     if updates:

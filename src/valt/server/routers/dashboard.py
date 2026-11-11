@@ -5,11 +5,11 @@ import secrets
 from pathlib import Path
 from uuid import UUID
 
+import bcrypt
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from jose import JWTError
-import bcrypt
 from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ from valt.server.middleware.jwt_auth import (
 )
 from valt.server.models import ApiKey, Device, Tenant, User
 from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
+from valt.server.services.passwords import hash_password, password_problem, verify_password
 from valt.server.services.tenant import create_tenant
 from valt.server.services.tenant_schema import validate_schema_name
 
@@ -116,7 +117,7 @@ async def login_submit(
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
 
-    if user is None or not bcrypt.checkpw(password.encode(), user.hashed_password.encode()):
+    if user is None or not verify_password(password, user.hashed_password):
         logger.info("Failed login attempt for email=%s", email)
         settings = get_settings()
         return templates.TemplateResponse(
@@ -204,8 +205,9 @@ async def register_submit(
             status_code=400,
         )
 
-    if len(password) < 8:
-        return _error("Password must be at least 8 characters.")
+    problem = password_problem(password)
+    if problem is not None:
+        return _error(problem)
 
     if password != confirm_password:
         return _error("Passwords do not match.")
@@ -214,7 +216,7 @@ async def register_submit(
     if result.scalar_one_or_none() is not None:
         return _error("Email is already registered.")
 
-    hashed = bcrypt.hashpw(password.encode(), bcrypt.gensalt(rounds=12)).decode()
+    hashed = hash_password(password)
     user = User(email=email, hashed_password=hashed)
     db.add(user)
     await db.flush()

@@ -10,10 +10,15 @@ from httpx import ASGITransport, AsyncClient
 
 from valt.server.config import Settings, get_settings
 
+# Explicit, valid (>= 32 chars, not a placeholder) secret. Set at import time
+# because importing valt.server.main builds the app, which validates it.
+TEST_SECRET_KEY = "test-only-secret-key-0123456789abcdef-not-for-production"
+os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
+
 
 def _configure_test_env() -> None:
     """Set environment variables required for test settings and clear the LRU cache."""
-    os.environ.setdefault("API_SECRET_KEY", "test-secret-key-for-tests-only")
+    os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
     os.environ["ENABLE_REGISTRATION"] = "true"
     os.environ["ENABLE_DOCS"] = "true"
     os.environ["JWT_TOKEN_EXPIRE_HOURS"] = "1"
@@ -88,8 +93,9 @@ def create_test_app() -> FastAPI:
     # Request ID middleware (harmless in tests)
     app.add_middleware(RequestIDMiddleware)
 
-    # No rate-limit middleware in tests -- it uses a token bucket that starts at 0,
-    # so the very first request would always be rejected with 429.
+    # No rate-limit middleware in tests -- every test client shares one IP, so
+    # the per-IP buckets would drain across tests and return spurious 429s.
+    # The middleware itself is covered by tests/test_rate_limit.py.
 
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
     app.add_middleware(
@@ -111,8 +117,9 @@ def create_test_app() -> FastAPI:
     # Mount static so the dashboard's `<link rel="stylesheet" href="/static/...">`
     # references don't 404 in tests. Templates pull this URL but tests don't
     # follow it; FastAPI just needs the route registered.
-    from fastapi.staticfiles import StaticFiles
     from pathlib import Path
+
+    from fastapi.staticfiles import StaticFiles
     static_dir = Path(__file__).resolve().parent.parent / "src" / "valt" / "server" / "static"
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
