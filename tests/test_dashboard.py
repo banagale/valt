@@ -632,7 +632,7 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
 # ---------------------------------------------------------------------------
 # POST /cloud/settings/api-keys — create-key flow regression
 #
-# Background (vl-79 / vl-84): the create-key form on /cloud/settings is
+# Background: the create-key form on /cloud/settings is
 # wired with htmx (`hx-post="/cloud/settings/api-keys"`). When htmx fails
 # to load (the SRI bug) the browser falls back to a native form GET, the
 # POST endpoint is never hit, and no key is created — but every existing
@@ -645,7 +645,7 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
 #
 # Combined with the SRI tests in test_template_sri.py (which catch the
 # client-side breakage), the two layers together would have prevented
-# vl-79 from shipping.
+# the SRI bug from shipping.
 # ---------------------------------------------------------------------------
 
 
@@ -661,7 +661,7 @@ async def test_create_api_key_returns_partial_with_new_key(
     the session cookie, the cookie is sent to /cloud/settings/api-keys,
     the handler creates the key, persists it, and returns the partial
     HTML with the new key embedded for the user to copy. This is the
-    test that would have caught vl-79 end-to-end if it had existed —
+    test that would have caught the SRI bug end-to-end if it had existed —
     the bug only manifested in the browser, but a server-side test
     that POSTs to the endpoint at least proves the endpoint itself is
     reachable and functional.
@@ -704,7 +704,7 @@ async def test_create_api_key_returns_partial_with_new_key(
         # Persistence assertions: the handler must actually add, commit,
         # and refresh the new ApiKey. Without these, a regression that
         # rendered the partial without persisting could still pass the
-        # response-body checks above (vl-79 review iter-01 finding 1).
+        # response-body checks above.
         mock_session = cast(Any, get_db_override).mock_session
         mock_session.add.assert_called_once()
         mock_session.commit.assert_awaited_once()

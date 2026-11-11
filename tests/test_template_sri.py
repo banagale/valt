@@ -1,6 +1,6 @@
 """SRI integrity hash regression tests for dashboard CDN <script>/<link> tags.
 
-Bug background (vl-79 / vl-84):
+Bug background:
 
     base.html shipped with WRONG sha384 SRI hashes for both htmx and the
     Bootstrap JS bundle from the very first commit. Browsers silently
@@ -99,7 +99,7 @@ def test_base_html_lists_all_three_cdn_assets() -> None:
 def test_sri_hashes_match_upstream_content() -> None:
     """Recompute sha384 of every CDN asset and assert it matches base.html.
 
-    This is the test that would have caught vl-79: a wrong-from-day-one
+    This is the test that would have caught the SRI bug: a wrong-from-day-one
     SRI hash on htmx that silently disabled the dashboard's HTMX form
     intercepts. Browsers enforce SRI by refusing to execute the script,
     no JS exception is raised, and the only visible symptom is "the form

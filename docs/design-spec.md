@@ -59,7 +59,7 @@ entries
 - GIN index on `search_vector` -- FTS
 
 **Key design decisions:**
-- `producer` separates tool namespaces so bloon task "bl-42" and gcal event "42" never collide in a multi-tool tenant.
+- `producer` separates tool namespaces so bloon task "pd-42" and gcal event "42" never collide in a multi-tool tenant.
 - `source_id` is NOT NULL. All synced records must have a client-assigned unique ID. This ensures the `UNIQUE(producer, source_id)` constraint is enforceable (PostgreSQL allows multiple NULLs in unique constraints, which would break idempotency).
 - `change_seq` is a server-assigned monotonic BIGINT. **Write serialization per tenant** (via PostgreSQL advisory lock) ensures sequence values are assigned in commit order. See "Write Serialization" below.
 - `schema_version` lets clients declare their content format version, enabling forward-compatible content evolution without server-side migrations.
@@ -368,84 +368,7 @@ Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
 
 ---
 
-## 9. Relationship to Contextify Cloud
-
-Valt is NOT a fork. It's a new project that uses the same patterns and architecture proven in Contextify Cloud. Specifically:
-
-**Carried over (patterns, not code):**
-- Schema-per-tenant PostgreSQL isolation
-- Split API key auth (key_id + hashed secret)
-- Cursor-based sync protocol
-- RBAC with role hierarchy
-- Stripe billing integration pattern
-- Jinja2 + htmx dashboard pattern
-- Docker Compose deployment
-- Alembic migration approach
-- Middleware stack (rate limit, logging, metrics, request ID, CORS)
-- GDPR purge lifecycle
-- RFC 8628 device auth for CLI
-
-**Different from Contextify Cloud:**
-- Single generic `entries` table instead of transcripts/entries/tools/summaries
-- No project/repo grouping concept
-- No activity feed or analytics (generic entry browser instead)
-- Valt branding, `vlt_` key prefix, valt.example.com domain
-- Simpler per-tenant schema (just entries + search_vector, not 7 tables)
-- Plan names/limits designed for generic sync, not conversation storage
-
-**Future:** Contextify Cloud may eventually use Valt as its backend layer, adding Contextify-specific tables and views on top. But that's out of scope.
-
----
-
-## 10. Implementation Strategy (Trimmed v1)
-
-The external review recommended building a much narrower "bloon-first generic core" and deferring platform features until the sync contract is proven in production. This implementation plan follows that guidance.
-
-### Phase 1: Core Server (get push/pull working)
-1. FastAPI app skeleton, config, database setup
-2. Public schema models (users, tenants, api_keys, devices, sync_idempotency, audit_log) + Alembic migrations
-3. Tenant provisioning: create PostgreSQL schema with entries table + change_seq sequence
-4. Auth: register, login (JWT), API key create/list/revoke
-5. Sync push endpoint with idempotency, change_seq assignment, size limits
-6. Sync pull endpoint with change_seq cursor, producer/kind filters
-7. Sync status endpoint
-8. Search endpoint with PostgreSQL FTS
-
-### Phase 2: Deployment & Operations
-9. Docker Compose (api + postgres), Dockerfile, entrypoint
-10. Backup script (pg_dump + encrypt + upload)
-11. Restore script + verification
-12. Health endpoint with DB connectivity check
-13. Deploy script (SSH, pull, rebuild, health check, rollback)
-14. Sentry integration (opt-in)
-15. CI/CD: GitHub Actions for ruff, mypy, pytest, alembic check
-
-### Phase 3: Product (make it sellable)
-16. Stripe billing: setup script, checkout, portal, webhook handler
-17. Plan limits enforcement middleware
-18. Dashboard: login, register, settings (API keys), billing, sync status
-19. CSRF protection, cookie security hardening
-20. Account deletion + GDPR data export
-
-### Phase 4: Client & Integration
-21. CLI client: valt init, push, pull, status, search
-22. bloon integration: bloon cloud push/pull/status
-23. Homeserver deployment on home server
-24. Landing page at valt.example.com (minimal: what it is, pricing, signup link)
-
-### Explicitly deferred to v2
-- Team members, invitations, RBAC beyond owner
-- Device auth (RFC 8628)
-- Admin dashboard pages
-- Audit log viewer
-- Entry browser in dashboard
-- Search UI in dashboard
-- Self-host as first-class product (works for you, not documented for others)
-- Team pricing tier
-
----
-
-## 11. Design Decisions (Resolved)
+## 9. Design Decisions (Resolved)
 
 1. **Content format:** TEXT only for v1 (JSON-serializable data). Binary payloads need base64 encoding. Revisit for file sync.
 
@@ -459,7 +382,7 @@ The external review recommended building a much narrower "bloon-first generic co
 
 6. **Content schema evolution:** `schema_version` field on entries lets clients declare format version. Server stores it but does not validate content structure. Clients handle forward/backward compatibility.
 
-## 12. Open Questions (for v2)
+## 10. Open Questions (for v2)
 
 1. Should the platform offer webhooks (push notifications on new entries)?
 2. Should there be a bulk import endpoint for initial large-scale sync?
@@ -468,7 +391,7 @@ The external review recommended building a much narrower "bloon-first generic co
 
 ---
 
-## 13. File Structure (v1)
+## 11. File Structure (v1)
 
 ```
 valt/
@@ -535,9 +458,7 @@ valt/
       002_tenant_schema_template.py  # entries table + change_seq sequence
   alembic.ini
   docs/
-    platform-vision.md
     design-spec.md                  # This file
-    bloon-migration.md
   scripts/
     stripe_setup.py                 # Create Stripe products/prices
     deploy.sh                       # SSH deploy with health check + rollback
@@ -554,5 +475,4 @@ valt/
   README.md
   AGENTS.md
   CLAUDE.md -> AGENTS.md
-  project-config.yaml
 ```

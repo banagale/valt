@@ -13,3 +13,26 @@ build/
 .mypy_cache/
 *.DS_Store
 .claude/current-task
+
+# Local secrets and backups (never commit)
+.env.*
+!.env.example
+*.pem
+*.key
+*.gpg
+*.sql
+*.sql.gz
+*.dump
+backups/
+.backup-passphrase
+.coverage
+
+# Internal planning and agent tooling (kept locally, not published)
+progress.md
+project-config.yaml
+.claude/
+.codex/
+docs/bloon-migration.md
+docs/validation-plan.md
+docs/platform-vision.md
+docs/sdk/research-*.md

@@ -9,3 +9,17 @@ __pycache__/
 .DS_Store
 docs/
 tests/
+.env.*
+!.env.example
+*.pem
+*.key
+*.gpg
+*.sql
+*.sql.gz
+*.dump
+backups/
+.backup-passphrase
+.claude/
+.codex/
+progress.md
+project-config.yaml

@@ -2,8 +2,7 @@
 
 **Date:** 2026-04-02
 **Status:** Draft (revision 2, post external review)
-**Covers:** vl-49 (SDK architecture) and vl-50 (Python + Node/TS specification)
-**Input:** `docs/sdk/research-sdk-cli-patterns.md` (external research), existing codebase
+**Input:** external research on SDK/CLI patterns, existing codebase
 
 ---
 
@@ -792,7 +791,7 @@ If demand arises, a `retries=3` parameter on the `Valt` constructor could add ex
 
 ## 8. bloon Integration Pattern
 
-How bloon will use the Python SDK (details in `docs/bloon-migration.md`):
+How bloon will use the Python SDK :
 
 ```python
 from valt.client import Valt, Entry
@@ -804,7 +803,7 @@ client = Valt.from_config()  # or Valt(api_key=..., base_url=...)
 entry = Entry(
     producer="bloon",
     kind="task",
-    source_id="bl-42",
+    source_id="pd-42",
     content=json.dumps(task.to_dict()),
     metadata={"project": task.project, "status": task.status, "priority": task.priority},
 )

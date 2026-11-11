@@ -295,7 +295,7 @@ To run Valt on a home server accessible only over Tailscale:
 
 1. Install Tailscale on your server: `curl -fsSL https://tailscale.com/install.sh | sh`
 2. Authenticate: `sudo tailscale up`
-3. Note your Tailscale IP (e.g. `100.64.0.1`)
+3. Note your Tailscale IP (a `100.x.y.z` address)
 4. Configure your reverse proxy to listen on the Tailscale interface only
 5. Set `ALLOWED_ORIGINS` to your Tailscale hostname
 

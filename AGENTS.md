@@ -1,18 +1,10 @@
 # Valt
 
-**File note:** `CLAUDE.md` is a symlink to this file (`AGENTS.md`). Always edit `AGENTS.md` directly.
+**File note:** `CLAUDE.md` is a symlink to this file (`AGENTS.md`). Edit `AGENTS.md` directly.
 
-Valt is a generic cloud sync platform for CLI AI tools. It provides push/pull data synchronization, API key auth, schema-per-tenant isolation, and full-text search as a self-hostable backend service.
+Contributor guide for humans and AI coding agents working in this repository.
 
-## What This Is
-
-Valt is extracted from Contextify Cloud (`~/code/example Cloud/`), which was built as the sync backend for the Contextify macOS app. The architecture was deliberately kept generic: open `kind` strings, schema-per-tenant isolation, tool-agnostic API key auth, cursor-based sync. Valt is the standalone product that makes this infrastructure available to any CLI tool.
-
-**Relationship to Contextify Cloud:** Extracted from, not a fork. Contextify Cloud will eventually become a thin layer on top of Valt, adding Contextify-specific features (transcript models, conversation dashboards) while Valt handles the generic sync/storage/auth layer.
-
-## First Customer
-
-**bloon** (task management CLI) is the first non-Contextify tool to use Valt. bloon.db currently syncs via Dropbox. Migrating bloon to Valt validates the abstraction before external release.
+Valt is a generic, self-hostable sync backend for CLI tools. It provides push/pull data synchronization, API key auth, schema-per-tenant isolation in PostgreSQL, and full-text search, plus a Python client SDK and a small `valt` CLI.
 
 ## Architecture
 
@@ -20,7 +12,7 @@ Valt is extracted from Contextify Cloud (`~/code/example Cloud/`), which was bui
 - **Sync protocol:** Cursor-based, idempotent, content-addressed push/pull
 - **Isolation:** Schema-per-tenant in PostgreSQL
 - **Auth:** API key (`vlt_<key_id>_<secret>`) for sync, JWT httponly cookie for dashboard
-- **Deployment:** Docker Compose (self-hosted on home server via Tailscale, or any server)
+- **Deployment:** Docker Compose on any host (a home server on a private network, or a VPS behind a reverse proxy)
 
 ## Design Principles
 
@@ -28,7 +20,7 @@ Valt is extracted from Contextify Cloud (`~/code/example Cloud/`), which was bui
 2. **Tenant provisioning is tool-agnostic.** Configuration, retention, and billing must not have tool-specific fields in the base model.
 3. **Don't couple dashboards to specific data shapes.** Tool-specific visualizations belong in extensions, not the core.
 4. **Homeserver deployment stays generic.** Docker Compose must work regardless of which tool's data is being hosted.
-5. **One person, justified complexity.** This is a solo operation. Every abstraction must earn its keep.
+5. **Justified complexity.** Every abstraction must earn its keep.
 
 ## Core API Surface
 
@@ -51,18 +43,21 @@ See `docs/api-reference.md` for full endpoint documentation.
 
 ```
 valt init          -- interactive setup (server URL + API key)
-valt push          -- push entries from JSON/JSONL file
+valt push          -- push entries from a JSON or JSONL file
 valt pull          -- pull entries (cursor, producer/kind filters)
-valt status        -- sync status table
+valt status        -- sync status
 valt search        -- full-text search
 ```
+
+The CLI is a thin layer over the client SDK in `src/valt/client/`. Run `valt <command> --help` for flags; README.md is regenerated from that output.
 
 ## File Structure
 
 ```
 src/valt/
   __init__.py                     # Version
-  cli.py                          # CLI entry point (Click + httpx)
+  cli.py                          # CLI entry point (Click, uses valt.client)
+  client/                         # Python client SDK (Valt, Entry, services, cursor store)
   server/
     main.py                       # FastAPI app factory, middleware stack
     config.py                     # Settings (env vars, LRU cached)
@@ -103,49 +98,38 @@ tests/
   test_schemas.py                 # Pydantic validation tests
   test_search.py                  # Search endpoint tests
   test_sync.py                    # Sync push/pull/status + idempotency tests
+  test_client.py                  # Client SDK tests
+  test_dashboard.py               # Dashboard routes, CSRF, API key creation
+  test_plan_limits.py             # Plan limit enforcement
+  test_startup_warning.py         # Startup configuration warnings
+  test_template_sri.py            # Subresource integrity of CDN assets
 
 scripts/
   backup.sh                       # pg_dump + GPG encryption
   restore.sh                      # GPG decrypt + pg_restore
   deploy.sh                       # SSH deployment with health check + rollback
   stripe_setup.py                 # Stripe product/price creation
+  configure-tailscale-https.sh    # Optional Tailscale HTTPS front end
 ```
 
 ## Development
 
 ```bash
-uv sync --extra dev               # Install dependencies
-uv run pytest                     # Run all tests (106 passing)
+uv sync --extra dev               # Install dependencies (server + test tooling)
+uv run pytest                     # Run all tests (no PostgreSQL needed; DB is mocked)
 uv run pytest -x -q               # Stop on first failure, quiet
-uv run ruff check .               # Lint (must pass)
-uv run mypy src/valt/             # Type check (strict, must pass)
+uv run ruff check .               # Lint
+uv run mypy src/valt/             # Type check (strict)
 ```
 
-## Commit Strategy
+Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run alembic upgrade head`.
 
-**Commit proactively.** Do not ask permission to commit. Commit as part of completing work, the same way you'd save a file.
+## Commit Conventions
 
-**Atomic commits.** One logical change per commit.
-- Multiple related features? Multiple commits.
-- Implementation has phases? Separate commit per phase.
-- Before committing, inspect recent history (`git log --oneline -5`) and confirm the pending commit belongs with the current work.
-
-**Conventional Commits format:** `feat(client): add iter_pull generator`, `fix(sync): handle stale cursor`, `docs: SDK design revision 2`
-- Scope: small, descriptive; present tense, imperative mood
-- If you discover uncommitted or unrelated work on the current branch, stop and call it out before continuing
-
-**Branch discipline:**
-- For issue work, create a dedicated branch (`git checkout -b vl-<id>-<slug>`) before making changes
-- Do not stack unrelated work on an existing branch
-- Merge completed slices before starting the next issue
-- If a branch contains finished work, do not start new work on top of it
-
-**Testing before commit:**
-- All tests must pass (`uv run pytest -x -q`)
-- Lint must pass (`uv run ruff check .` on changed files)
-- Type check must pass (`uv run mypy` on changed files)
-
-**No destructive git** without user approval: no `git restore`, `reset --hard`, `clean`, or force push.
+- **Conventional Commits:** `feat(client): add iter_pull generator`, `fix(sync): handle stale cursor`, `docs: clarify cursor semantics`. Present tense, imperative mood, small descriptive scope.
+- **Atomic commits:** one logical change per commit.
+- **Before committing:** tests pass (`uv run pytest -x -q`), and ruff and mypy are clean on the files you changed.
+- **Branches:** one branch per change; do not stack unrelated work on an existing branch.
 
 ## Coding Conventions
 
@@ -155,33 +139,15 @@ uv run mypy src/valt/             # Type check (strict, must pass)
 - **Test pattern:** Mock DB sessions with `AsyncMock`, override FastAPI dependencies. Tests never require PostgreSQL.
 - **Middleware order:** Security headers (outermost) > RequestID > RateLimit > CORS (innermost).
 
-## Task Management
+## Fixture and Content Hygiene
 
-This project uses bloon for task tracking. Project prefix: `vl`.
-
-```bash
-bloon list -p valt                # List open tasks
-bloon ready -p valt               # Tasks ready to work on
-bloon add "title" -p valt         # Create a task
-bloon done vl-<id>                # Mark complete
-bloon show vl-<id>                # View task details
-```
-
-AI session commands: `/start` (orient), `/execute vl-<id>` (drive task), `/wrap` (end session).
+Committed tests, fixtures, examples, docs and comments use abstract placeholder data only: `user@example.test`, `example.com`, `valt.example.lan`, producer `example`, source IDs like `pd-1`. Never commit real hostnames, IP addresses, personal paths, account IDs, API keys, issue-tracker IDs from private work, or customer names. Before committing, scan changed text for anything that came from a real deployment and replace it with a placeholder that describes its role.
 
 ## Documentation
 
 | Document | Path | Description |
 |----------|------|-------------|
 | API Reference | `docs/api-reference.md` | Full endpoint docs with examples |
-| Design Spec | `docs/design-spec.md` | Original architecture decisions |
-| Platform Vision | `docs/platform-vision.md` | Why valt exists, product direction |
-| Bloon Migration | `docs/bloon-migration.md` | First customer requirements |
-| Deployment | `docs/deployment.md` | Docker Compose, homeserver setup |
-| Progress | `progress.md` | Implementation status (27 steps complete) |
-
-## Related Projects
-
-- **Contextify Cloud:** `~/code/example Cloud/` (the source codebase)
-- **Bloon:** `~/code/example` (first customer, task management CLI)
-- **Domain:** valt.example.com (not yet registered)
+| Design Spec | `docs/design-spec.md` | Architecture decisions |
+| Client SDK Design | `docs/sdk/design-client-sdk.md` | Python SDK architecture |
+| Deployment | `docs/deployment.md` | Docker Compose, reverse proxy, Tailscale, backups |

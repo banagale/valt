@@ -200,7 +200,7 @@ Push a batch of entries. The entire batch is applied atomically.
     {
       "producer": "bloon",
       "kind": "task",
-      "source_id": "bl-42",
+      "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
       "metadata": {"priority": "high"},
       "schema_version": 1,
@@ -277,7 +277,7 @@ GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
       "change_seq": 42,
       "producer": "bloon",
       "kind": "task",
-      "source_id": "bl-42",
+      "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
       "metadata": {"priority": "high"},
       "schema_version": 1,
@@ -355,7 +355,7 @@ GET /api/v1/search?q=groceries&kinds=task&limit=10
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "producer": "bloon",
       "kind": "task",
-      "source_id": "bl-42",
+      "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
       "metadata": {"priority": "high"},
       "headline": "Buy <b>groceries</b>, pick up milk"
