@@ -6,11 +6,11 @@ from logging.config import fileConfig
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import valt.server.models  # noqa: F401 - registers all models with Base.metadata
 from alembic import context
 
 # Import Base and all models so autogenerate can detect them
 from valt.server.database import Base
-import valt.server.models  # noqa: F401 - registers all models with Base.metadata
 
 # Alembic Config object
 config = context.config

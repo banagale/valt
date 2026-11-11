@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -28,7 +27,6 @@ from valt.client import (
 )
 from valt.client.config import load_config, save_config
 from valt.client.transport import request as sdk_request
-
 
 # ---------------------------------------------------------------------------
 # Exception hierarchy
