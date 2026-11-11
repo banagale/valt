@@ -5,6 +5,21 @@ description = "Cloud sync platform for CLI tools"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["sync", "cli", "self-hosted", "fastapi", "postgresql", "sdk"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Utilities",
+]
 authors = [
     { name = "Rob Banagale" },
 ]
@@ -14,6 +29,11 @@ dependencies = [
     "click>=8.3",
     "rich>=14.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/banagale/valt"
+Repository = "https://github.com/banagale/valt"
+Issues = "https://github.com/banagale/valt/issues"
 
 [project.optional-dependencies]
 server = [
