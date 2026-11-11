@@ -14,7 +14,6 @@ services:
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      LOG_FORMAT: ${LOG_FORMAT:-text}
       JWT_TOKEN_EXPIRE_HOURS: ${JWT_TOKEN_EXPIRE_HOURS:-24}
       # Set to "false" for plain-HTTP self-hosted deployments. Browsers DROP
       # cookies marked Secure on HTTP, breaking dashboard sessions silently

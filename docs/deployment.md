@@ -144,11 +144,15 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 | `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
 | `ALLOWED_ORIGINS` | No | | CORS allowed origins (comma-separated) |
 | `LOG_LEVEL` | No | `info` | Log level |
+| `HOST_BIND` | No | `127.0.0.1` | Host interface for the 8443 port mapping (`0.0.0.0` to reach it from other machines) |
+| `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
+| `DATABASE_URL` | No | built from `DB_PASSWORD` by compose | Set it yourself only when running outside Docker Compose |
 | `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session duration |
 | `STRIPE_SECRET_KEY` | No | | Stripe secret key |
 | `STRIPE_WEBHOOK_SECRET` | No | | Stripe webhook signing secret |
-| `SELF_HOSTED` | No | `true` | Disables billing features |
-| `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry |
+| `STRIPE_PRO_PRICE_ID` | No | | Stripe price for the Pro plan (from `scripts/stripe_setup.py`) |
+| `SELF_HOSTED` | No | `true` | Bypasses plan limits |
+| `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry (needs `sentry-sdk` installed; see Monitoring) |
 | `SENTRY_DSN` | No | | Sentry DSN |
 
 ---
@@ -214,7 +218,7 @@ Take a backup first; to roll back, check out the previous release and repeat.
 
 ### Health endpoint
 
-The health endpoint checks database connectivity:
+The health endpoint reports that the API process is up and its version. It does not check the database, so pair it with `docker compose ps` (the `db` service has its own healthcheck) or a monitor that exercises an authenticated call:
 
 ```bash
 curl https://valt.yourdomain.com/api/v1/health
@@ -224,16 +228,18 @@ Use this in your uptime monitor (UptimeRobot, Healthchecks.io, etc.).
 
 ### Sentry error tracking
 
-Set in `.env`:
+Sentry is optional and `sentry-sdk` is not part of any install extra or the Docker image. Install it into the server environment (`uv pip install sentry-sdk`), then set in `.env`:
 
 ```bash
 ERROR_MONITORING_ENABLED=true
 SENTRY_DSN=https://key@sentry.io/project-id
 ```
 
+Without `sentry-sdk` the server logs a warning and runs without error monitoring.
+
 ### Log monitoring
 
-In production, use `LOG_FORMAT=json` and pipe logs to your log aggregator (Datadog, Loki, CloudWatch, etc.):
+Logs are plain text on stdout (there is no JSON log format yet). Ship them with your log collector:
 
 ```bash
 docker compose logs -f api | your-log-shipper

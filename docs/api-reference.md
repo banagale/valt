@@ -71,9 +71,12 @@ Create a new account. Requires `ENABLE_REGISTRATION=true` on the server.
 **Response 201**
 ```json
 {
-  "access_token": "<jwt_token>"
+  "access_token": "<jwt_token>",
+  "token_type": "bearer"
 }
 ```
+
+Passwords must be 8 to 72 bytes (UTF-8); anything else returns `422`.
 
 Also sets an httponly session cookie.
 
@@ -99,7 +102,8 @@ Authenticate and get a JWT.
 **Response 200**
 ```json
 {
-  "access_token": "<jwt_token>"
+  "access_token": "<jwt_token>",
+  "token_type": "bearer"
 }
 ```
 
@@ -190,8 +194,7 @@ Push a batch of entries. The entire batch is applied atomically.
 **Limits**
 - Max 1,000 entries per batch
 - Max 1 MB per entry content
-- Max 5 MB total request body
-- Supports `Content-Encoding: gzip`
+- The server enforces no total request-body cap and does not accept compressed bodies; set a body-size limit on your reverse proxy.
 
 **Request body**
 ```json
@@ -206,9 +209,12 @@ Push a batch of entries. The entire batch is applied atomically.
       "schema_version": 1,
       "is_deleted": false
     }
-  ]
+  ],
+  "idempotency_key": "push-2026-04-01-0001"
 }
 ```
+
+`idempotency_key` (optional, max 255 characters) makes retries safe across requests: repeating a push with the same key and the same body returns the original response without applying it again; the same key with a different body returns `409`.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -237,6 +243,8 @@ Push a batch of entries. The entire batch is applied atomically.
 - `400` Validation error (batch too large, missing fields, duplicate source_id in batch)
 - `401` Invalid API key
 - `402` Plan limit exceeded
+- `409` `idempotency_key` reused with a different request body
+- `422` Malformed body (wrong types, over-length fields)
 
 **402 example**
 ```json
@@ -294,7 +302,7 @@ GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
 
 Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. If no entries are returned, `next_cursor` equals the cursor you sent.
 
-Tombstones (`is_deleted: true`) are included so your client can observe deletes. Tombstones are purged after the retention period (7 days on Free, 90 days on Pro). If your client hasn't synced within the retention window, reset cursor to `0` for a full resync.
+Tombstones (`is_deleted: true`) are included so your client can observe deletes. The server does not purge tombstones yet (the plan's `tombstone_retention_days` is not enforced), so a client that has been offline for a long time can still resume from its saved cursor.
 
 ---
 
@@ -426,7 +434,7 @@ Both `email` and `password` are optional. Include only the fields you want to ch
 
 ### DELETE /api/v1/account
 
-Request account deletion. Schedules a purge 30 days from now. You can cancel by contacting support before the purge date.
+Request account deletion. The server records the request with a purge date 30 days out, but no purge job exists yet: the account, its API keys and its data stay active until the operator removes them.
 
 **Response 200**
 ```json
@@ -439,7 +447,7 @@ Request account deletion. Schedules a purge 30 days from now. You can cancel by 
 
 ### GET /api/v1/account/export
 
-GDPR data export. Returns your account info and tenant metadata.
+Account data export. Returns your account info and tenant metadata only; it does not include entries (use `GET /api/v1/sync/pull` with `cursor=0` for those), API keys or devices.
 
 **Response 200**
 ```json
@@ -464,7 +472,7 @@ GDPR data export. Returns your account info and tenant metadata.
 
 ## Billing
 
-All billing endpoints require JWT auth. Billing is only available on hosted instances with Stripe configured. Self-hosted instances return `503` for these endpoints.
+All billing endpoints require JWT auth. Billing works only when the operator configures Stripe (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRO_PRICE_ID`); otherwise these endpoints return `503`.
 
 ### POST /api/v1/billing/checkout
 
@@ -574,9 +582,10 @@ For validation errors (422), the response lists each field:
 
 | Endpoint group | Limit |
 |----------------|-------|
-| Auth (register, login) | 10 requests/min |
+| Register (`/api/v1/auth/register`, `POST /cloud/register`) | 5 requests/min |
+| Login (`/api/v1/auth/login`, `POST /cloud/login`) | 10 requests/min |
 | Sync push | 60 requests/min |
 | Sync pull | 120 requests/min |
 | Search | 30 requests/min |
 
-Rate limit exceeded returns `429 Too Many Requests`.
+Limits are per client IP and endpoint group. Exceeding one returns `429 Too Many Requests` with a `Retry-After` header. Behind a reverse proxy every client shares the proxy's IP unless the proxy passes the real address through to uvicorn.

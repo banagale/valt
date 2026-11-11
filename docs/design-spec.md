@@ -3,6 +3,8 @@
 **Date:** 2026-04-02
 **Status:** Draft, revision 2 (post external review)
 
+> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies and a total request-size cap, tombstone and account purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
+
 ---
 
 ## 1. What is Valt?

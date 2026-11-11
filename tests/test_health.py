@@ -37,3 +37,12 @@ async def test_health_response_schema(client: AsyncClient) -> None:
     response = await client.get("/api/v1/health")
     data = response.json()
     assert set(data.keys()) == {"status", "version"}
+
+
+@pytest.mark.asyncio
+async def test_health_reports_package_version(client: AsyncClient) -> None:
+    """The health version comes from the package, not a hardcoded string."""
+    import valt
+
+    response = await client.get("/api/v1/health")
+    assert response.json()["version"] == valt.__version__
