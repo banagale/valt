@@ -12,7 +12,7 @@ Build client SDKs that let any CLI tool add Valt cloud sync as a library depende
 
 1. Work as importable libraries (not CLI wrappers)
 2. Mirror the server's Pydantic schemas as client-side types
-3. Support both valt.example.com (hosted) and self-hosted servers
+3. Work against any self-hosted server; the server URL is always explicit (no default)
 4. Handle auth, cursors, retries, and errors so consuming tools don't have to
 5. Be the foundation the CLI itself is built on (CLI wraps SDK)
 
@@ -301,7 +301,7 @@ class Valt:
     def __init__(
         self,
         api_key: str,
-        base_url: str = "https://valt.example.com",
+        base_url: str | None = None,  # required unless http_client is given
         timeout: float = 30.0,
         http_client: httpx.Client | None = None,
     ):
@@ -326,7 +326,7 @@ class Valt:
     def from_config(cls, config_path: str | None = None) -> "Valt":
         """Create client from config file (~/.config/valt/config.json)."""
         config = load_config(config_path)
-        return cls(api_key=config["api_key"], base_url=config.get("server_url", "https://valt.example.com"))
+        return cls(api_key=config["api_key"], base_url=config["server_url"])
 
     @classmethod
     def from_env(cls) -> "Valt":
@@ -335,7 +335,7 @@ class Valt:
         api_key = os.environ.get("VALT_API_KEY")
         if not api_key:
             raise ValtError("VALT_API_KEY environment variable not set")
-        base_url = os.environ.get("VALT_BASE_URL", "https://valt.example.com")
+        base_url = os.environ["VALT_BASE_URL"]  # required, no default
         return cls(api_key=api_key, base_url=base_url)
 
     @classmethod
@@ -345,7 +345,7 @@ class Valt:
         api_key = os.environ.get("VALT_API_KEY")
         base_url = os.environ.get("VALT_BASE_URL")
         if api_key:
-            return cls(api_key=api_key, base_url=base_url or "https://valt.example.com")
+            return cls.from_env()
         return cls.from_config()
 
     def health(self) -> HealthResponse:
@@ -720,7 +720,7 @@ No separate auth file for v1. The API key is the only credential. When OAuth dev
 | Variable | Purpose |
 |----------|---------|
 | `VALT_API_KEY` | API key (overrides config file) |
-| `VALT_BASE_URL` | Server URL (overrides config file, default: `https://valt.example.com`) |
+| `VALT_BASE_URL` | Server URL (required with `VALT_API_KEY`; no default) |
 
 ### API key format
 

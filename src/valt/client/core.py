@@ -19,6 +19,12 @@ from valt.client.transport import request
 logger = logging.getLogger(__name__)
 
 
+MISSING_BASE_URL = (
+    "No Valt server URL configured. Pass base_url=... to Valt(), set VALT_BASE_URL, "
+    "or run `valt init --server URL --key KEY`."
+)
+
+
 class Valt:
     """Valt API client.
 
@@ -33,12 +39,15 @@ class Valt:
     def __init__(
         self,
         api_key: str,
-        base_url: str = "https://valt.example.com",
+        base_url: str | None = None,
         timeout: float = 30.0,
         http_client: httpx.Client | None = None,
     ) -> None:
+        # There is no default server: a self-hosted URL must always be explicit.
+        if not (base_url and base_url.strip()) and http_client is None:
+            raise ValtError(MISSING_BASE_URL)
         self._api_key = api_key
-        self._base_url = base_url.rstrip("/")
+        self._base_url = (base_url or "").strip().rstrip("/")
         # If caller passes http_client, it must be fully configured (base_url,
         # auth headers, timeout, redirect policy).  The SDK will NOT layer
         # api_key/base_url on top.  Only manages lifecycle of clients it creates.
@@ -73,10 +82,10 @@ class Valt:
         if not isinstance(api_key, str) or not api_key:
             raise ValtError("Invalid Valt config: expected non-empty 'api_key'")
 
-        return cls(
-            api_key=api_key,
-            base_url=config.get("server_url", "https://valt.example.com"),
-        )
+        server_url = config.get("server_url")
+        if not isinstance(server_url, str) or not server_url.strip():
+            raise ValtError(f"Invalid Valt config: expected non-empty 'server_url'. {MISSING_BASE_URL}")
+        return cls(api_key=api_key, base_url=server_url)
 
     @classmethod
     def from_env(cls) -> Valt:
@@ -84,16 +93,19 @@ class Valt:
         api_key = os.environ.get("VALT_API_KEY")
         if not api_key:
             raise ValtError("VALT_API_KEY environment variable not set")
-        base_url = os.environ.get("VALT_BASE_URL", "https://valt.example.com")
+        base_url = os.environ.get("VALT_BASE_URL")
+        if not base_url:
+            raise ValtError(f"VALT_BASE_URL environment variable not set. {MISSING_BASE_URL}")
         return cls(api_key=api_key, base_url=base_url)
 
     @classmethod
     def auto(cls) -> Valt:
-        """Auto-resolve credentials: env vars > config file > error."""
-        api_key = os.environ.get("VALT_API_KEY")
-        base_url = os.environ.get("VALT_BASE_URL")
-        if api_key:
-            return cls(api_key=api_key, base_url=base_url or "https://valt.example.com")
+        """Auto-resolve credentials: env vars > config file > error.
+
+        With ``VALT_API_KEY`` set, ``VALT_BASE_URL`` must be set too.
+        """
+        if os.environ.get("VALT_API_KEY"):
+            return cls.from_env()
         return cls.from_config()
 
     # ------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Valt API Reference
 
-Base URL: `https://valt.example.com` (or your self-hosted server)
+Base URL: your self-hosted server, e.g. `https://valt.example.com`
 
 All API endpoints are under `/api/v1/`.
 

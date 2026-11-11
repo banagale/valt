@@ -52,7 +52,7 @@ def cli() -> None:
 
 
 @cli.command()
-@click.option("--server", "server_opt", default=None, help="Server URL. Prompted for when omitted.")
+@click.option("--server", "server_opt", default=None, help="Your Valt server URL (required; prompted if omitted).")
 @click.option("--key", "key_opt", default=None, help="API key. Prompted for (hidden input) when omitted.")
 def init(server_opt: str | None, key_opt: str | None) -> None:
     """Interactive setup: configure server URL and API key.
@@ -66,7 +66,7 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
     if key_opt is not None and not key_opt.strip():
         raise click.BadParameter("must not be empty", param_hint="--key")
     try:
-        server_url = (server_opt or click.prompt("Server URL", default="https://valt.example.com")).strip().rstrip("/")
+        server_url = (server_opt or click.prompt("Server URL (e.g. https://valt.example.com)")).strip().rstrip("/")
         api_key = (key_opt or click.prompt("API key", hide_input=True)).strip()
     except click.Abort:
         raise click.UsageError("No input to prompt from: pass both --server and --key.") from None

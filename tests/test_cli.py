@@ -415,3 +415,13 @@ def test_push_rejects_non_object_and_non_string_content(tmp_path: Path) -> None:
     result = runner.invoke(cli, ["push", "--file", str(bad)])
     assert result.exit_code == 1
     assert "content must be a string" in result.output
+
+
+def test_commands_without_server_url_explain_how_to_set_one(tmp_path: Path) -> None:
+    """A config with no server_url fails with a pointer to valt init --server."""
+    config = tmp_path / "config.json"
+    config.write_text('{"api_key": "vlt_test_key"}')
+    with patch("valt.client.config.default_config_path", return_value=config):
+        result = make_runner().invoke(cli, ["status"])
+    assert result.exit_code == 1
+    assert "valt init --server" in " ".join(result.output.split())

@@ -299,7 +299,7 @@ class TestValtClient:
 
     def test_auto_prefers_env(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("VALT_API_KEY", "vlt_env")
-        monkeypatch.setenv("VALT_BASE_URL", "https://env.valt.example.com")
+        monkeypatch.setenv("VALT_BASE_URL", "https://env.example.com")
         client = Valt.auto()
         assert client._api_key == "vlt_env"
         client.close()
@@ -307,11 +307,32 @@ class TestValtClient:
     def test_auto_falls_back_to_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("VALT_API_KEY", raising=False)
         config_file = tmp_path / "config.json"
-        config_file.write_text(json.dumps({"api_key": "vlt_cfg", "server_url": "https://cfg.valt.example.com"}))
+        config_file.write_text(json.dumps({"api_key": "vlt_cfg", "server_url": "https://cfg.example.com"}))
         with patch("valt.client.config.default_config_path", return_value=config_file):
             client = Valt.auto()
         assert client._api_key == "vlt_cfg"
         client.close()
+
+    def test_missing_base_url_fails_with_guidance(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """There is no default server: every entry point must name one."""
+        with pytest.raises(ValtError, match="VALT_BASE_URL"):
+            Valt(api_key="vlt_test")
+        with pytest.raises(ValtError, match="valt init --server"):
+            Valt(api_key="vlt_test", base_url="  ")
+
+        monkeypatch.setenv("VALT_API_KEY", "vlt_env")
+        monkeypatch.delenv("VALT_BASE_URL", raising=False)
+        with pytest.raises(ValtError, match="VALT_BASE_URL environment variable not set"):
+            Valt.from_env()
+        with pytest.raises(ValtError, match="VALT_BASE_URL"):
+            Valt.auto()
+
+        config_file = tmp_path / "config.json"
+        config_file.write_text(json.dumps({"api_key": "vlt_cfg"}))
+        with pytest.raises(ValtError, match="server_url"):
+            Valt.from_config(str(config_file))
 
     def test_external_http_client_not_closed(self) -> None:
         ext_client = MagicMock(spec=httpx.Client)
@@ -321,7 +342,7 @@ class TestValtClient:
         ext_client.close.assert_not_called()
 
     def test_context_manager(self) -> None:
-        with Valt(api_key="vlt_test") as client:
+        with Valt(api_key="vlt_test", base_url="https://valt.example.com") as client:
             assert client._owns_client is True
         # client.close() called by __exit__
 
