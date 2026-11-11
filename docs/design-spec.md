@@ -215,18 +215,17 @@ Server-rendered Jinja2 + htmx + Bootstrap 5. Minimal for v1: just enough for acc
 
 ## 5. CLI Client
 
-The `valt` CLI is installed via pip and provides:
+The `valt` CLI provides:
 
 ```
-valt init                     - interactive setup: server URL + API key (or device auth flow)
+valt init [--server URL] [--key KEY] - setup: server URL + API key
 valt push --file <path>       - push entries from a JSON/JSONL file
 valt pull --kind <kind> --out <path> - pull entries to file
 valt status                   - sync status
 valt search <query>           - search entries
-valt keys list                - list API keys
-valt keys create <name>       - create API key
-valt keys revoke <id>         - revoke API key
 ```
+
+API keys are created and revoked in the dashboard (`/cloud/settings`) or through the API; a `valt keys` command group is not implemented.
 
 The CLI is the reference client. Tool integrations (like bloon) use it as a library or call the API directly via httpx.
 

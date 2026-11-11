@@ -1,144 +1,195 @@
 # Valt
 
-Cloud sync platform for CLI tools. Push, pull, and search your data across devices.
+Self-hostable sync server, Python SDK and CLI for command-line tools. Push, pull, and search your data across machines.
 
-## What is Valt?
+## What it does
 
-Valt is a self-hostable backend service that gives any CLI tool reliable cloud sync. Instead of ad-hoc solutions like Dropbox symlinks or git repos, your tool gets a proper API: push entries up, pull them down on another machine, and search across them. Each user gets their own isolated PostgreSQL schema. The sync protocol is generic, cursor-based, and idempotent. The first product built on Valt is bloon cloud, but any CLI tool that stores local data can use the platform.
+Valt gives any CLI tool that keeps local data (SQLite, JSON, config files) a proper sync backend instead of Dropbox symlinks or a git repo. A tool pushes *entries* up, pulls them down on another machine with a cursor, and can search across them.
 
-## Quick Start
+- **Server:** FastAPI + PostgreSQL, run with Docker Compose. Each user gets an isolated PostgreSQL schema.
+- **Protocol:** generic and idempotent. An entry is `(producer, kind, source_id, content)`; the server assigns a monotonically increasing `change_seq` that clients use as their pull cursor.
+- **Client:** a Python SDK (`valt.client`) for tools to import, and a small `valt` CLI for setup, scripting and debugging.
+
+## Install
+
+The client (SDK and CLI) needs Python 3.13+ and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-pip install valt
-
-valt init                        # Configure server URL and API key
-valt push --file entries.jsonl   # Push entries from a JSONL file
-valt pull --out entries.jsonl    # Pull all entries to a file
-valt status                      # Check sync status
-valt search "query"              # Full-text search
+uv tool install git+https://github.com/banagale/valt
+# or, from a clone
+git clone https://github.com/banagale/valt && cd valt && uv tool install .
 ```
 
-## Hosted Service
+To use the SDK from another project, add it as a dependency: `uv add "valt @ git+https://github.com/banagale/valt"`. The base install pulls in only httpx, pydantic, click and rich; the server dependencies live in the `server` extra.
 
-Sign up at [valt.example.com](https://valt.example.com) for a managed instance. No setup required.
+## Run a server
 
-| Plan | Price | Entries | Producers | API Keys | Storage |
-|------|-------|---------|-----------|----------|---------|
-| Free | $0 | 1,000 | 2 | 1 | 50 MB |
-| Pro | $9/mo | 500,000 | 10 | 5 | 5 GB |
-
-## Self-Hosting
+The server runs with Docker Compose:
 
 ```bash
-git clone https://github.com/banagale/valt.git
-cd valt
-cp .env.example .env    # Edit with your settings
+git clone https://github.com/banagale/valt && cd valt
+cp .env.example .env
+# Edit .env: set DB_PASSWORD, and set API_SECRET_KEY to the output of `openssl rand -hex 32`
 docker compose up -d
+curl http://localhost:8443/api/v1/health
 ```
 
-The server starts on port 8000. Run migrations automatically on startup. See [docs/deployment.md](docs/deployment.md) for production setup with SSL and a reverse proxy.
+The API listens on port 8443 (plain HTTP; put a reverse proxy or Tailscale in front for TLS). Migrations run automatically on startup. By default the port binds to `127.0.0.1`; set `HOST_BIND=0.0.0.0` in `.env` to reach it from other machines on a trusted network, and `SESSION_COOKIE_SECURE=false` if the dashboard is served over plain HTTP.
 
-## API Reference
+Then create an account and an API key:
 
-Full documentation: [docs/api-reference.md](docs/api-reference.md)
+1. Open `http://localhost:8443/cloud/register` and create an account (registration is on while `ENABLE_REGISTRATION=true`; turn it off afterwards).
+2. Open `http://localhost:8443/cloud/settings`, create an API key, and copy it. It is shown once and starts with `vlt_`.
+3. Run `valt init --server http://localhost:8443 --key vlt_...` on each client machine.
+
+See [docs/deployment.md](docs/deployment.md) for production setup with a reverse proxy, Tailscale, backups and migrations.
+
+## Usage
+
+`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file.
+
+### valt init
+
+```
+valt init [--server URL] [--key KEY]
+```
+
+Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. Prompts for any value not given as a flag; the key prompt hides input.
+
+```bash
+valt init --server https://valt.example.com --key vlt_...
+```
+
+### valt push
+
+```
+valt push --file PATH [--json-output]
+```
+
+Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool, sends a tombstone) are optional. Pushing an entry with the same `producer` + `source_id` updates it; identical content is skipped.
+
+```bash
+echo '{"producer": "example", "kind": "note", "source_id": "pd-1", "content": "hello"}' > entries.jsonl
+valt push --file entries.jsonl
+# Done. Created: 1, Updated: 0, Skipped: 0, Deleted: 0
+```
+
+### valt pull
+
+```
+valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH]
+```
+
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100). `--out` writes the array to a file instead. The next cursor and `has_more` go to stderr, so stdout stays valid JSON.
+
+```bash
+valt pull --producer example --cursor 0 --limit 500 --out entries.json
+```
+
+### valt status
+
+```
+valt status [--json-output]
+```
+
+Shows total entries, the highest `change_seq`, and counts by producer and kind.
+
+### valt search
+
+```
+valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
+```
+
+Full-text search (PostgreSQL) across the tenant's entries. `--limit` defaults to 20.
+
+```bash
+valt search "indexing" --producer example --json-output
+```
+
+## Using the SDK
+
+```python
+from valt.client import Valt, Entry
+
+with Valt(api_key="vlt_...", base_url="https://valt.example.com") as client:
+    client.sync.push(entries=[Entry(producer="example", kind="note", source_id="pd-1", content="hello")])
+    page = client.sync.pull(cursor=0, limit=100, producers=["example"])
+    for entry in page.entries:
+        print(entry.change_seq, entry.source_id)
+```
+
+`Valt.from_config()` reads the file `valt init` writes; `Valt.from_env()` reads `VALT_API_KEY` and `VALT_BASE_URL`. `client.sync.iter_pull()` pages through everything, and `FileCursorStore` persists a cursor between runs. See [docs/sdk/design-client-sdk.md](docs/sdk/design-client-sdk.md) for the design.
+
+## API
+
+Full documentation: [docs/api-reference.md](docs/api-reference.md).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/health` | None | Server health check |
 | POST | `/api/v1/auth/register` | None | Create account |
-| POST | `/api/v1/auth/login` | None | Login, get JWT cookie |
+| POST | `/api/v1/auth/login` | None | Log in, get JWT cookie |
 | POST | `/api/v1/auth/api-keys` | JWT | Create API key |
 | GET | `/api/v1/auth/api-keys` | JWT | List API keys |
 | DELETE | `/api/v1/auth/api-keys/{id}` | JWT | Revoke API key |
 | POST | `/api/v1/sync/push` | API key | Push entries (batch, idempotent) |
 | GET | `/api/v1/sync/pull` | API key | Pull entries (cursor-based) |
-| GET | `/api/v1/sync/status` | API key | Sync stats and device list |
+| GET | `/api/v1/sync/status` | API key | Sync stats |
 | GET | `/api/v1/search` | API key | Full-text search |
-| GET | `/api/v1/account` | JWT | Get account info |
+| GET | `/api/v1/account` | JWT | Account info |
 | PATCH | `/api/v1/account` | JWT | Update email or password |
 | DELETE | `/api/v1/account` | JWT | Request account deletion |
-| GET | `/api/v1/account/export` | JWT | GDPR data export |
-| POST | `/api/v1/billing/checkout` | JWT | Create Stripe checkout session |
-| POST | `/api/v1/billing/portal` | JWT | Create Stripe customer portal session |
+| GET | `/api/v1/account/export` | JWT | Account data export |
+| POST | `/api/v1/billing/checkout` | JWT | Stripe checkout session (when Stripe is configured) |
+| POST | `/api/v1/billing/portal` | JWT | Stripe customer portal session |
 | GET | `/api/v1/billing/subscription` | JWT | Current plan and usage |
-| POST | `/api/v1/billing/webhook` | Stripe sig | Stripe webhook handler |
+| POST | `/api/v1/billing/webhook` | Stripe signature | Stripe webhook handler |
 
-## CLI Reference
-
-```
-valt init
-  --server URL         Server URL (default: https://valt.example.com)
-  --key KEY            API key to configure
-
-valt push
-  --file PATH          JSONL or JSON file of entries to push
-  --producer NAME      Override producer name
-  --kind NAME          Override kind name
-
-valt pull
-  --out PATH           Output file path (JSONL)
-  --kind KIND          Filter by kind
-  --producer PRODUCER  Filter by producer
-  --cursor N           Start from this change_seq (default: 0)
-
-valt status            Print sync stats and device list
-
-valt search QUERY
-  --kind KIND          Filter by kind
-  --limit N            Max results (default: 50)
-
-valt keys list         List API keys
-valt keys create NAME  Create a new API key with the given name
-valt keys revoke ID    Revoke an API key by ID
-```
+The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`).
 
 ## Configuration
 
-Set these in `.env` (copy from `.env.example`):
+Server settings come from environment variables; with Docker Compose, set them in `.env` (copy `.env.example`).
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `DB_PASSWORD` | Yes | `valt` | PostgreSQL password for the valt user |
-| `API_SECRET_KEY` | Yes | | JWT signing secret (generate with `openssl rand -hex 32`) |
-| `ENABLE_REGISTRATION` | No | `true` | Allow new user sign-ups |
-| `ENABLE_DOCS` | No | `false` | Expose `/docs` and `/redoc` endpoints |
-| `ALLOWED_ORIGINS` | No | | Comma-separated CORS origins |
-| `LOG_LEVEL` | No | `info` | Log level: debug, info, warning, error |
-| `LOG_FORMAT` | No | `text` | `text` for dev, `json` for production |
-| `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | JWT session duration |
-| `STRIPE_SECRET_KEY` | No | | Stripe secret key (omit to disable billing) |
-| `STRIPE_WEBHOOK_SECRET` | No | | Stripe webhook signing secret |
-| `SELF_HOSTED` | No | `true` | Disables cloud-only billing features |
-| `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry error tracking |
-| `SENTRY_DSN` | No | | Sentry DSN (requires `ERROR_MONITORING_ENABLED=true`) |
-| `BACKUP_PASSPHRASE_FILE` | No | `/opt/valt/.backup-passphrase` | Path to GPG passphrase file for encrypted backups |
+| Variable | Compose default | Description |
+|----------|-----------------|-------------|
+| `DB_PASSWORD` | `valt` | PostgreSQL password for the `valt` user. Change it. |
+| `API_SECRET_KEY` | (empty) | JWT signing secret. Required; generate with `openssl rand -hex 32`. |
+| `ENABLE_REGISTRATION` | `true` | Allow new sign-ups. Turn off once your account exists. |
+| `SELF_HOSTED` | `true` | Bypasses plan limits. |
+| `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |
+| `SESSION_COOKIE_SECURE` | `true` | Set `false` when the dashboard is served over plain HTTP. |
+| `ALLOWED_ORIGINS` | (empty) | Comma-separated CORS / same-origin allowlist for the dashboard. |
+| `ENABLE_DOCS` | `false` | Expose `/docs` and `/redoc`. |
+| `LOG_LEVEL` | `info` | debug, info, warning, error. |
+| `JWT_TOKEN_EXPIRE_HOURS` | `24` | Dashboard session length. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | (empty) | Billing; leave empty to disable. |
+| `ERROR_MONITORING_ENABLED`, `SENTRY_DSN` | `false`, (empty) | Optional Sentry error tracking. |
 
 ## Development
 
-Valt uses [uv](https://docs.astral.sh/uv/) for package management.
-
 ```bash
-uv sync                  # Install dependencies
-uv run pytest            # Run tests
-uv run ruff check .      # Lint
-uv run ruff format .     # Format
+uv sync --extra dev     # Install server, client and test dependencies
+uv run pytest           # Run tests (no PostgreSQL needed; the DB is mocked)
+uv run ruff check .     # Lint
+uv run mypy src/valt/   # Type check
 ```
 
-Start a local dev server with a test database:
+To run the server outside Docker, point `DATABASE_URL` at a PostgreSQL you control, then:
 
 ```bash
-docker compose up -d postgres   # Start only the database
-uv run uvicorn valt.server.main:app --reload
+export DATABASE_URL=postgresql+asyncpg://valt:PASSWORD@localhost:5432/valt
+export API_SECRET_KEY=$(openssl rand -hex 32)
+uv run alembic upgrade head
+uv run uvicorn valt.server.main:app --reload --port 8443
 ```
 
-Run Alembic migrations:
+Contributor conventions are in [AGENTS.md](AGENTS.md). Report security issues as described in [SECURITY.md](SECURITY.md).
 
-```bash
-uv run alembic upgrade head     # Apply all migrations
-uv run alembic downgrade -1     # Roll back one migration
-uv run alembic check            # Verify model/migration sync
-```
+## About
+
+Built by the team behind [Contextify](https://contextify.sh), we build tools that give AI agents context; Valt is the sync layer that keeps a tool's local state on every machine you work from.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

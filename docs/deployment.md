@@ -36,12 +36,12 @@ Start the services:
 docker compose up -d
 ```
 
-The server starts at `http://localhost:8000`. Migrations run automatically on startup.
+The server starts at `http://localhost:8443`. Migrations run automatically on startup.
 
 Verify it's running:
 
 ```bash
-curl http://localhost:8000/api/v1/health
+curl http://localhost:8443/api/v1/health
 # {"status":"ok","version":"0.1.0"}
 ```
 
@@ -81,10 +81,10 @@ ENABLE_DOCS=false
 
 ### 2. Docker Compose for production
 
-Use `docker-compose.prod.yml` which adds resource limits and restart policies:
+`docker-compose.prod.yml` is an override layered on `docker-compose.yml`: it switches logs to JSON and stops publishing the database port. Pass both files:
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
 ### 3. Reverse proxy with SSL
@@ -95,7 +95,7 @@ Create a `Caddyfile`:
 
 ```
 valt.yourdomain.com {
-    reverse_proxy localhost:8000
+    reverse_proxy localhost:8443
 }
 ```
 
@@ -124,7 +124,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/valt.yourdomain.com/privkey.pem;
 
     location / {
-        proxy_pass http://localhost:8000;
+        proxy_pass http://localhost:8443;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -237,7 +237,7 @@ docker compose exec api alembic check
 The deploy script handles pulling the latest code, rebuilding, running migrations, verifying health, and rolling back on failure:
 
 ```bash
-./scripts/deploy.sh
+./scripts/deploy.sh user@your-server
 ```
 
 For manual deploys:
@@ -382,7 +382,7 @@ curl https://yourdomain.com/api/v1/health
 Revoke in the dashboard at `/cloud/settings`, or directly in the database:
 
 ```bash
-docker compose exec postgres psql -U valt valt \
+docker compose exec db psql -U valt valt \
   -c "UPDATE api_keys SET is_active = false WHERE key_id = '<key_id>';"
 ```
 
@@ -391,5 +391,5 @@ docker compose exec postgres psql -U valt valt \
 On the client, reset the cursor to zero:
 
 ```bash
-valt pull --cursor 0 --out entries.jsonl
+valt pull --cursor 0 --out entries.json
 ```
