@@ -48,6 +48,8 @@ See [docs/deployment.md](docs/deployment.md) for production setup with a reverse
 
 `valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file.
 
+All commands accept `-h` / `--help`.
+
 ### valt init
 
 ```
@@ -66,7 +68,11 @@ valt init --server https://valt.example.com --key vlt_...
 valt push --file PATH [--json-output]
 ```
 
-Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool, sends a tombstone) are optional. Pushing an entry with the same `producer` + `source_id` updates it; identical content is skipped.
+Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool) are optional. Pushing an entry with the same `producer` + `source_id` updates it when its content differs and skips it when the content is identical. Change detection looks at `content` only, so a push that changes only `metadata` is skipped.
+
+To delete an entry, push it again with `"is_deleted": true` (content is still required). It stays in pulls as a tombstone so other machines can apply the delete, and drops out of `valt status` counts and search.
+
+Progress messages go to stderr, so `--json-output` (alias `--json`) prints only the JSON result.
 
 ```bash
 echo '{"producer": "example", "kind": "note", "source_id": "pd-1", "content": "hello"}' > entries.jsonl
@@ -77,13 +83,17 @@ valt push --file entries.jsonl
 ### valt pull
 
 ```
-valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH]
+valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
 ```
 
-Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100). `--out` writes the array to a file instead. The next cursor and `has_more` go to stderr, so stdout stays valid JSON.
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
+
+The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
 ```bash
 valt pull --producer example --cursor 0 --limit 500 --out entries.json
+# Incremental: fetch only what changed since the cursor a previous pull returned
+valt pull --producer example --cursor 42 --json > changes.json   # read .next_cursor for the next run
 ```
 
 ### valt status
@@ -92,7 +102,7 @@ valt pull --producer example --cursor 0 --limit 500 --out entries.json
 valt status [--json-output]
 ```
 
-Shows total entries, the highest `change_seq`, and counts by producer and kind.
+Shows live (non-deleted) entry counts in total and by producer and kind, and the highest `change_seq`.
 
 ### valt search
 
@@ -100,7 +110,7 @@ Shows total entries, the highest `change_seq`, and counts by producer and kind.
 valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
 ```
 
-Full-text search (PostgreSQL) across the tenant's entries. `--limit` defaults to 20.
+Full-text search (PostgreSQL) across the tenant's live entries, ranked by relevance. Every word must match; words are stemmed (`tomatoes` matches `tomato`), common stopwords are ignored, and quotes, `OR` and `-term` have no special meaning. `--limit` defaults to 20. The human view shows `producer / kind / source_id` and a highlighted snippet for each hit; `--json-output` returns `{"results": [...], "total": N}`.
 
 ```bash
 valt search "indexing" --producer example --json-output
