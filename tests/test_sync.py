@@ -539,3 +539,120 @@ async def test_push_rejects_overlong_idempotency_key(sync_client: AsyncClient) -
         json={"entries": [_make_entry()], "idempotency_key": "k" * 256},
     )
     assert response.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/sync/push - change detection against the stored row
+# ---------------------------------------------------------------------------
+
+
+def _content_sha(content: str) -> str:
+    return hashlib.sha256(content.encode()).hexdigest()
+
+
+async def _push_against_stored_row(monkeypatch, entry: dict, stored: dict) -> tuple[dict, list[str]]:
+    """Push one entry while the DB already holds ``stored`` for its (producer, source_id).
+
+    Returns the response body and the SQL statements that ran, so a test can see
+    whether the row was updated.
+    """
+    import valt.server.routers.sync as sync_mod
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    statements: list[str] = []
+    row = {"id": "row-1", "version": 1, "is_deleted": False, "schema_version": 1, "metadata": None, **stored}
+
+    async def mock_execute(query, *args, **kwargs):
+        sql = str(query)
+        statements.append(sql)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = "tenant_test"
+        result.mappings.return_value.first.return_value = row if "SELECT id, content_hash" in sql else None
+        return result
+
+    session = AsyncMock()
+    session.execute = mock_execute
+    session.add = MagicMock()
+
+    async def no_limits(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(sync_mod, "check_push_limits", no_limits)
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    async def mock_get_db():
+        yield session
+
+    app = create_test_app()
+    app.dependency_overrides[get_api_key_auth] = mock_auth
+    app.dependency_overrides[get_db] = mock_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        resp = await ac.post("/api/v1/sync/push", json={"entries": [entry]})
+    assert resp.status_code == 200, resp.text
+    return resp.json(), statements
+
+
+def _updated_row(statements: list[str]) -> bool:
+    return any(s.lstrip().startswith("UPDATE") and "content = :content" in s for s in statements)
+
+
+@pytest.mark.asyncio
+async def test_push_identical_entry_is_skipped(monkeypatch) -> None:
+    entry = {**_make_entry(content="same"), "metadata": {"status": "open"}}
+    body, statements = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": {"status": "open"}}
+    )
+    assert body == {"created": 0, "updated": 0, "skipped": 1, "deleted": 0}
+    assert not _updated_row(statements)
+
+
+@pytest.mark.asyncio
+async def test_push_metadata_only_change_is_stored(monkeypatch) -> None:
+    """Regression: same content, new metadata used to be reported Skipped and dropped."""
+    entry = {**_make_entry(content="same"), "metadata": {"status": "done"}}
+    body, statements = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": {"status": "open"}}
+    )
+    assert body["updated"] == 1 and body["skipped"] == 0
+    assert _updated_row(statements)
+
+
+@pytest.mark.asyncio
+async def test_push_adding_metadata_to_bare_entry_is_stored(monkeypatch) -> None:
+    entry = {**_make_entry(content="same"), "metadata": {"tag": "x"}}
+    body, _ = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": None}
+    )
+    assert body["updated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_push_empty_metadata_matches_stored_null(monkeypatch) -> None:
+    entry = {**_make_entry(content="same"), "metadata": {}}
+    body, _ = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": None}
+    )
+    assert body["skipped"] == 1
+
+
+@pytest.mark.asyncio
+async def test_push_schema_version_only_change_is_stored(monkeypatch) -> None:
+    entry = {**_make_entry(content="same"), "schema_version": 2}
+    body, _ = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "schema_version": 1}
+    )
+    assert body["updated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_push_live_entry_over_tombstone_with_same_content_resurrects(monkeypatch) -> None:
+    entry = _make_entry(content="same")
+    body, statements = await _push_against_stored_row(
+        monkeypatch, entry, {"content_hash": _content_sha("same"), "is_deleted": True}
+    )
+    assert body["updated"] == 1
+    assert any("is_deleted = false" in s for s in statements)

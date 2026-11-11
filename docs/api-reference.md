@@ -226,7 +226,7 @@ Push a batch of entries. The entire batch is applied atomically.
 | `schema_version` | integer | No | Client content schema version (default: 1) |
 | `is_deleted` | boolean | No | Send `true` to soft-delete the entry |
 
-**Idempotency:** If `(producer, source_id)` already exists and `content_hash` matches, the entry is skipped. If `content_hash` differs, the entry is updated (last-write-wins). Retrying a batch is safe.
+**Idempotency:** If `(producer, source_id)` already exists and its content, `metadata` and `schema_version` all match the stored row, the entry is skipped. If any of them differs, or the stored row is a tombstone and the pushed entry is live, the entry is updated (last-write-wins). Retrying a batch is safe.
 
 **Response 200**
 ```json

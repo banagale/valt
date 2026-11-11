@@ -39,6 +39,19 @@ def _advisory_lock_id(tenant_id: str) -> int:
     return int(digest[:16], 16) % (2**63)
 
 
+def _same_metadata(incoming: dict[str, object] | None, stored: object) -> bool:
+    """True when pushed metadata equals what is stored (None and {} are the same).
+
+    Stored metadata is JSONB; drivers hand it back decoded, but accept JSON text too.
+    """
+    if isinstance(stored, str):
+        try:
+            stored = json.loads(stored)
+        except json.JSONDecodeError:
+            return False
+    return (incoming or None) == (stored or None)
+
+
 def _content_hash(content: str) -> str:
     """Compute SHA-256 hash of entry content."""
     return hashlib.sha256(content.encode()).hexdigest()
@@ -169,7 +182,7 @@ async def sync_push(
         # Check if entry already exists
         existing = await db.execute(
             text(
-                f"SELECT id, content_hash, is_deleted, version "
+                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version "
                 f"FROM {schema}.entries "
                 f"WHERE producer = :producer AND source_id = :source_id"
             ),
@@ -202,11 +215,17 @@ async def sync_push(
                     },
                 )
                 deleted += 1
-            elif entry_hash == row["content_hash"]:
-                # Content unchanged, skip
+            elif (
+                entry_hash == row["content_hash"]
+                and not row["is_deleted"]
+                and _same_metadata(entry.metadata, row["metadata"])
+                and entry.schema_version == row["schema_version"]
+            ):
+                # Nothing the client sent differs from what is stored: skip
                 skipped += 1
             else:
-                # Content changed, update
+                # Content, metadata or schema_version changed, or a tombstoned
+                # entry is being pushed live again: update
                 new_version = row["version"] + 1
                 await db.execute(
                     text(

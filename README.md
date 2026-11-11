@@ -68,7 +68,7 @@ valt init --server https://valt.example.com --key vlt_...
 valt push --file PATH [--json-output]
 ```
 
-Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool) are optional. Pushing an entry with the same `producer` + `source_id` updates it when its content differs and skips it when the content is identical. Change detection looks at `content` only, so a push that changes only `metadata` is skipped.
+Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool) are optional. Pushing an entry with the same `producer` + `source_id` updates it when its content, `metadata` or `schema_version` differs (or when it was deleted), and skips it when all of them match.
 
 To delete an entry, push it again with `"is_deleted": true` (content is still required). It stays in pulls as a tombstone so other machines can apply the delete, and drops out of `valt status` counts and search.
 
