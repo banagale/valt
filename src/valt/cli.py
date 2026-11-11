@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import click
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from valt import __version__
 from valt.client import Valt, ValtError
@@ -34,10 +36,14 @@ def _handle_error(exc: ValtError) -> None:
 # ---------------------------------------------------------------------------
 
 
-@click.group()
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
 @click.version_option(version=__version__)
 def cli() -> None:
-    """Valt: cloud sync for CLI AI tools."""
+    """Valt: cloud sync for CLI AI tools.
+
+    Run `valt init` once to save a server URL and API key, then push, pull,
+    status and search use that config (~/.config/valt/config.json).
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -55,8 +61,17 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
     """
     console.print(Panel("[bold]Valt Setup[/bold]", expand=False))
 
-    server_url = (server_opt or click.prompt("Server URL", default="https://valt.example.com")).rstrip("/")
-    api_key = key_opt or click.prompt("API key", hide_input=True)
+    if server_opt is not None and not server_opt.strip():
+        raise click.BadParameter("must not be empty", param_hint="--server")
+    if key_opt is not None and not key_opt.strip():
+        raise click.BadParameter("must not be empty", param_hint="--key")
+    try:
+        server_url = (server_opt or click.prompt("Server URL", default="https://valt.example.com")).strip().rstrip("/")
+        api_key = (key_opt or click.prompt("API key", hide_input=True)).strip()
+    except click.Abort:
+        raise click.UsageError("No input to prompt from: pass both --server and --key.") from None
+    if not server_url.startswith(("http://", "https://")):
+        raise click.BadParameter(f"{server_url!r} must start with http:// or https://", param_hint="--server")
 
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
 
@@ -85,10 +100,29 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
 
 
 @cli.command()
-@click.option("--file", "file_path", required=True, type=click.Path(exists=True), help="JSON or JSONL file of entries.")
-@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+@click.option(
+    "--file",
+    "file_path",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="JSON array or JSONL file of entries.",
+)
+@click.option("--json-output", "--json", "json_output", is_flag=True, default=False, help="Output as JSON.")
 def push(file_path: str, json_output: bool) -> None:
-    """Push entries from a JSON or JSONL file to the server."""
+    """Push entries from a JSON or JSONL file to the server.
+
+    The file is a JSON array of entry objects, or one object per line (JSONL).
+    Each entry needs producer, kind, source_id and content (a string).
+    Optional: metadata (object), schema_version (int, default 1) and
+    is_deleted (true sends a tombstone; content is still required).
+
+    \b
+    Example line:
+      {"producer": "example", "kind": "note", "source_id": "pd-1", "content": "hello"}
+
+    An entry whose producer + source_id already exists is updated when its
+    content differs and skipped when the content is identical.
+    """
     path = Path(file_path)
     raw = path.read_text()
     entries: list[dict[str, Any]] = []
@@ -116,9 +150,22 @@ def push(file_path: str, json_output: bool) -> None:
         err_console.print("[bold red]Error:[/bold red] No entries found in file.")
         sys.exit(1)
 
-    # Validate required fields
+    if not isinstance(entries, list):
+        err_console.print("[bold red]Error:[/bold red] Expected a JSON array of entry objects.")
+        sys.exit(1)
+
+    # Validate shape and required fields
     required = {"producer", "kind", "source_id", "content"}
     for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            err_console.print(f"[bold red]Error:[/bold red] Entry {i} is not a JSON object.")
+            sys.exit(1)
+        if "content" in entry and not isinstance(entry["content"], str):
+            err_console.print(
+                f"[bold red]Error:[/bold red] Entry {i}: content must be a string "
+                "(serialize structured data with json.dumps)."
+            )
+            sys.exit(1)
         missing = required - set(entry.keys())
         if missing:
             err_console.print(
@@ -126,7 +173,7 @@ def push(file_path: str, json_output: bool) -> None:
             )
             sys.exit(1)
 
-    console.print(f"Pushing [bold]{len(entries)}[/bold] entries...")
+    err_console.print(f"Pushing [bold]{len(entries)}[/bold] entries...")
     try:
         with Valt.from_config() as client:
             result = client.sync.push(entries=entries)
@@ -154,17 +201,40 @@ def push(file_path: str, json_output: bool) -> None:
 @cli.command()
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
-@click.option("--cursor", default=0, show_default=True, type=int, help="Change sequence cursor to start from.")
-@click.option("--limit", default=100, show_default=True, type=int, help="Maximum number of entries to return.")
+@click.option(
+    "--cursor",
+    default=0,
+    show_default=True,
+    type=click.IntRange(min=0),
+    help="Return entries with change_seq greater than this.",
+)
+@click.option(
+    "--limit", default=100, show_default=True, type=click.IntRange(min=1), help="Maximum number of entries to return."
+)
 @click.option("--out", "out_path", default=None, type=click.Path(), help="Write output to this file instead of stdout.")
+@click.option(
+    "--json-output",
+    "--json",
+    "json_output",
+    is_flag=True,
+    default=False,
+    help="Print one JSON object with entries, next_cursor and has_more instead of a bare array.",
+)
 def pull(
     producer: str | None,
     kind: str | None,
     cursor: int,
     limit: int,
     out_path: str | None,
+    json_output: bool,
 ) -> None:
-    """Pull entries from the server."""
+    """Pull entries from the server.
+
+    Prints a JSON array of entries (tombstones included, with is_deleted
+    true). The next cursor and has_more go to stderr; use --json-output to
+    get them in the JSON instead. Pass the next cursor as --cursor to fetch
+    only what changed since.
+    """
     producers = [producer] if producer else None
     kinds = [kind] if kind else None
 
@@ -176,17 +246,25 @@ def pull(
         return
 
     entries_dicts = [e.model_dump(mode="json") for e in data.entries]
-    output = json.dumps(entries_dicts, indent=2, default=str)
+    payload: Any = entries_dicts
+    if json_output:
+        payload = {"entries": entries_dicts, "next_cursor": data.next_cursor, "has_more": data.has_more}
+    output = json.dumps(payload, indent=2, default=str)
 
     if out_path:
-        Path(out_path).write_text(output)
-        console.print(f"Wrote [bold]{len(data.entries)}[/bold] entries to [bold]{out_path}[/bold]")
+        try:
+            Path(out_path).write_text(output)
+        except OSError as exc:
+            err_console.print(f"[bold red]Error:[/bold red] Could not write {out_path}: {exc.strerror}")
+            sys.exit(1)
+        err_console.print(f"Wrote [bold]{len(data.entries)}[/bold] entries to [bold]{out_path}[/bold]")
     else:
         click.echo(output)
 
-    err_console.print(
-        f"[dim]next_cursor: {data.next_cursor} | has_more: {data.has_more}[/dim]",
-    )
+    if not json_output:
+        err_console.print(
+            f"[dim]next_cursor: {data.next_cursor} | has_more: {data.has_more}[/dim]",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +273,7 @@ def pull(
 
 
 @cli.command()
-@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+@click.option("--json-output", "--json", "json_output", is_flag=True, default=False, help="Output as JSON.")
 def status(json_output: bool) -> None:
     """Show sync status."""
     try:
@@ -252,10 +330,16 @@ def status(json_output: bool) -> None:
 @click.argument("query")
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
-@click.option("--limit", default=20, show_default=True, type=int, help="Maximum number of results.")
-@click.option("--json-output", "json_output", is_flag=True, default=False, help="Output as JSON.")
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(min=1), help="Maximum number of results.")
+@click.option("--json-output", "--json", "json_output", is_flag=True, default=False, help="Output as JSON.")
 def search(query: str, producer: str | None, kind: str | None, limit: int, json_output: bool) -> None:
-    """Search entries."""
+    """Search entries (PostgreSQL full-text search, ranked by relevance).
+
+    All words must match (stemmed, so "tomatoes" matches "tomato"). Quotes,
+    OR and -term are not special, and common stopwords are ignored.
+    """
+    if not query.strip():
+        raise click.BadParameter("must not be empty", param_hint="QUERY")
     producers = [producer] if producer else None
     kinds = [kind] if kind else None
 
@@ -274,19 +358,30 @@ def search(query: str, producer: str | None, kind: str | None, limit: int, json_
         console.print("[dim]No results found.[/dim]")
         return
 
-    console.print(f"Found [bold]{data.total}[/bold] result(s) for [bold]{query!r}[/bold]\n")
+    shown = len(data.results)
+    count = f"{data.total}" if shown == data.total else f"{shown} of {data.total}"
+    console.print(Text.assemble("Showing ", (count, "bold"), " result(s) for ", (repr(query), "bold"), "\n"))
 
     for result in data.results:
-        headline = result.headline or result.content[:200]
-        console.print(
-            Panel(
-                f"[bold]{result.producer}[/bold] / "
-                f"[cyan]{result.kind}[/cyan] / "
-                f"[dim]{result.source_id}[/dim]\n\n"
-                f"{headline}",
-                expand=False,
-            )
+        body = Text.assemble(
+            (result.producer, "bold"), " / ", (result.kind, "cyan"), " / ", (result.source_id, "dim"), "\n\n"
         )
+        body.append_text(_highlight(result.headline or result.content[:200]))
+        console.print(Panel(body, expand=False))
+
+
+def _highlight(headline: str) -> Text:
+    """Render the server's <b>...</b> search highlights as bold, everything else literally."""
+    text = Text()
+    bold = False
+    for part in re.split(r"(</?b>)", headline):
+        if part == "<b>":
+            bold = True
+        elif part == "</b>":
+            bold = False
+        elif part:
+            text.append(part, style="bold yellow" if bold else None)
+    return text
 
 
 # ---------------------------------------------------------------------------

@@ -360,3 +360,58 @@ def test_init_non_interactive_flags(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     mock_valt_cls.assert_called_once_with(api_key="vlt_test_key", base_url="https://valt.example.com")
     mock_save.assert_called_once_with({"server_url": "https://valt.example.com", "api_key": "vlt_test_key"})
+
+
+def test_short_help_flag() -> None:
+    result = make_runner().invoke(cli, ["push", "-h"])
+    assert result.exit_code == 0
+    assert "source_id" in result.output
+
+
+def test_pull_rejects_bad_limit_and_cursor_locally() -> None:
+    runner = make_runner()
+    assert runner.invoke(cli, ["pull", "--limit", "0"]).exit_code == 2
+    assert runner.invoke(cli, ["pull", "--cursor", "-1"]).exit_code == 2
+
+
+def test_search_rejects_empty_query() -> None:
+    result = make_runner().invoke(cli, ["search", "  "])
+    assert result.exit_code == 2
+    assert "must not be empty" in result.output
+
+
+def test_highlight_renders_bold_without_markup() -> None:
+    from valt.cli import _highlight
+
+    text = _highlight("slow <b>tomato</b> [red]soup[/red]")
+    assert text.plain == "slow tomato [red]soup[/red]"
+    assert any(span.style == "bold yellow" for span in text.spans)
+
+
+def test_init_rejects_empty_key_and_bad_scheme() -> None:
+    runner = make_runner()
+    empty = runner.invoke(cli, ["init", "--server", "https://valt.example.com", "--key", ""])
+    assert empty.exit_code == 2
+    assert "must not be empty" in empty.output
+    no_scheme = runner.invoke(cli, ["init", "--server", "localhost:8443", "--key", "vlt_test_key"])
+    assert no_scheme.exit_code == 2
+    assert "http://" in no_scheme.output
+
+
+def test_init_without_input_points_at_flags() -> None:
+    result = make_runner().invoke(cli, ["init"], input="")
+    assert result.exit_code == 2
+    assert "--server and --key" in result.output
+
+
+def test_push_rejects_non_object_and_non_string_content(tmp_path: Path) -> None:
+    runner = make_runner()
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1, 2]")
+    result = runner.invoke(cli, ["push", "--file", str(bad)])
+    assert result.exit_code == 1
+    assert "not a JSON object" in result.output
+    bad.write_text('[{"producer": "p", "kind": "k", "source_id": "s", "content": {"a": 1}}]')
+    result = runner.invoke(cli, ["push", "--file", str(bad)])
+    assert result.exit_code == 1
+    assert "content must be a string" in result.output

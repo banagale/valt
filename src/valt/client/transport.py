@@ -31,9 +31,13 @@ def request(
     try:
         resp = client.request(method, url, **kwargs)
     except httpx.ConnectError as exc:
-        raise ValtConnectionError("Could not connect to Valt server") from exc
+        raise ValtConnectionError(f"Could not connect to Valt server at {client.base_url} ({exc})") from exc
     except httpx.TimeoutException as exc:
-        raise ValtConnectionError("Request timed out") from exc
+        raise ValtConnectionError(f"Request to {client.base_url} timed out") from exc
+    except (httpx.UnsupportedProtocol, httpx.InvalidURL) as exc:
+        raise ValtConnectionError(
+            f"Invalid server URL {str(client.base_url)!r}: use http:// or https://, e.g. https://valt.example.com"
+        ) from exc
 
     # Only 2xx is success. 3xx redirects are unexpected from an API.
     if 200 <= resp.status_code < 300:
@@ -50,8 +54,7 @@ def request(
             body = {}
 
     error_code = str(body.get("error") or body.get("error_code") or "")
-    detail = body.get("detail", resp.text)
-    msg = f"{resp.status_code}: {detail}"
+    msg = f"{resp.status_code}: {_format_detail(body, resp)}"
 
     _common_kwargs: dict[str, Any] = {
         "status_code": resp.status_code,
@@ -94,3 +97,27 @@ def request(
             raise ValtServerError(msg, **_common_kwargs)
         case _:
             raise ValtError(msg, **_common_kwargs)
+
+
+def _format_detail(body: dict[str, Any], resp: httpx.Response) -> str:
+    """Turn an error response into one readable line."""
+    detail = body.get("detail") if body else None
+    if isinstance(detail, list):
+        # FastAPI/pydantic validation errors: [{"loc": [...], "msg": "..."}, ...]
+        parts = []
+        for err in detail:
+            if isinstance(err, dict):
+                loc = ".".join(str(x) for x in err.get("loc", []) if x != "body")
+                parts.append(f"{loc}: {err.get('msg', err)}" if loc else str(err.get("msg", err)))
+            else:
+                parts.append(str(err))
+        return "; ".join(parts)
+    if detail is not None:
+        return str(detail)
+    if not body:
+        content_type = resp.headers.get("content-type", "")
+        if "html" in content_type or resp.text.lstrip().startswith("<"):
+            return f"{resp.reason_phrase} (non-JSON response; is {resp.request.url.copy_with(path='/')} a Valt server?)"
+        text = resp.text.strip()
+        return text[:200] + ("..." if len(text) > 200 else "") if text else resp.reason_phrase
+    return str(body)[:200]
