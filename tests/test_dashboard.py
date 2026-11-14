@@ -1,7 +1,7 @@
 """Integration tests for the /cloud/* dashboard router.
 
 These tests would have caught the two production bugs surfaced during
-the home-network bloon migration on 2026-05-03:
+a production data migration:
 
 1. Starlette 1.0 TemplateResponse signature change (TypeError: unhashable
    type: 'dict') — every dashboard route 500'd. Caught by render-only
