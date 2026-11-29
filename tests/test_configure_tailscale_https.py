@@ -23,7 +23,9 @@ case "$1 $2" in
     printf '{"Self": {"DNSName": "%s."}}\n' "$STUB_DNS_NAME"
     ;;
   "serve status")
-    if [[ "${3:-}" == "--json" ]]; then cat "$STUB_SERVE_JSON"; else echo "(serve status)"; fi
+    if [[ "${3:-}" == "--json" ]]; then cat "$STUB_SERVE_JSON"; exit 0; fi
+    if [[ -n "${STUB_STATUS_ERROR:-}" ]]; then echo "status failed" >&2; exit 3; fi
+    echo "(serve status)"
     ;;
   "serve --yes")
     if [[ -n "${STUB_SERVE_DISABLED:-}" ]]; then
@@ -203,4 +205,12 @@ def test_other_serve_failure_exits_1(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "tailscale serve exited with status 3" in result.stderr
+    assert _health_checks(calls) == []
+
+
+def test_failed_status_display_exits_1(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, _web("443", LOCAL_URL), STUB_STATUS_ERROR="1")
+
+    assert result.returncode == 1
+    assert "could not read Tailscale Serve status" in result.stderr
     assert _health_checks(calls) == []

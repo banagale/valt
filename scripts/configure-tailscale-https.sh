@@ -153,7 +153,7 @@ case "$serve_state" in
     ;;
 esac
 
-tailscale serve status
+tailscale serve status || fail "could not read Tailscale Serve status"
 
 port_suffix=""
 if [[ "$TAILSCALE_HTTPS_PORT" != "443" ]]; then

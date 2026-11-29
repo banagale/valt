@@ -350,7 +350,9 @@ tailscale serve --yes --bg --https=443 http://127.0.0.1:8443
 ```
 
 It changes nothing when the node's HTTPS port already serves something else:
-it prints the existing handler and exits with code `73`. Pick another port with
+it prints the existing handler and exits with code `73`. The check and the
+write are separate `tailscale` calls, so do not change the node's Serve
+configuration from anywhere else while the helper runs. Pick another port with
 `TAILSCALE_HTTPS_PORT`, or remove the existing handler first. When the port
 already proxies to Valt, the helper leaves it unchanged and only validates.
 If you remapped Valt's host port (for example in a
