@@ -316,8 +316,11 @@ mismatch — check `docker compose logs api` if dashboard logins behave
 oddly.
 
 `ALLOWED_ORIGINS` and the other `.env` settings are read when the container
-starts. Apply a change with `docker compose up -d api` (a plain `restart` keeps
-the old environment).
+is created. Apply a change with `docker compose up -d --no-deps api`: a plain
+`restart` keeps the old environment, and without `--no-deps` Compose may also
+recreate the database container if your checkout's `docker-compose.yml`
+changed since it started (for example a newer PostgreSQL image). Confirm the
+database container ID is unchanged afterwards.
 
 ### Enable Tailscale HTTPS
 
@@ -417,11 +420,7 @@ Valt's containers carry `restart: unless-stopped`, so Docker brings them back as
 soon as the daemon is running. On a macOS homeserver running Colima, Colima
 itself does NOT auto-start — after a reboot or VM crash, nothing wakes it back
 up, and clients see the API unreachable until someone runs `colima start`
-manually. The symptom in `colima status` is a confusing
-`dependency check failed for VM: lima not found`, even when `lima` is installed
-and on `PATH`. The real cause is that the colima VM is not running; the error
-text references lima only because the dependency probe is the first thing that
-fires.
+manually. `colima status` then reports that colima is not running.
 
 Install a LaunchAgent that runs `colima start` at user login. Enable macOS
 automatic login (System Settings > Users & Groups) so the agent fires after an
@@ -460,10 +459,15 @@ unattended reboot. Replace `USERNAME` below with your macOS user name.
 </plist>
 ```
 
-The explicit `PATH` is required. Non-interactive shells inherit only
-`/usr/bin:/bin:/usr/sbin:/sbin`, which excludes Homebrew. Colima invokes
-`limactl` by name, so without `/opt/homebrew/bin` in the agent's environment
-it emits the same misleading "lima not found" error described above.
+The explicit `PATH` is required. launchd jobs inherit only
+`/usr/bin:/bin:/usr/sbin:/sbin`, which excludes Homebrew. Colima checks for
+`limactl` on `PATH` before it does anything else, so without `/opt/homebrew/bin`
+in the agent's environment it fails with
+`dependency check failed for VM: lima not found` even though Lima is installed.
+That error always means Colima could not find `limactl` in its own
+environment, never that the VM is stopped: fix the `PATH` the command runs
+with (`launchctl print gui/$(id -u)/com.example.colima` shows the agent's
+environment and last exit status).
 
 Load the agent:
 
