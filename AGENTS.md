@@ -103,9 +103,11 @@ tests/
   test_plan_limits.py             # Plan limit enforcement
   test_startup_warning.py         # Startup configuration warnings
   test_template_sri.py            # Subresource integrity of CDN assets
+  test_configure_tailscale_https.py  # Tailscale Serve helper (stub tailscale/curl)
 
 scripts/
   stripe_setup.py                 # Stripe product/price creation
+  configure-tailscale-https.sh    # Tailscale Serve HTTPS for a homeserver (docs/deployment.md)
 ```
 
 ## Development
