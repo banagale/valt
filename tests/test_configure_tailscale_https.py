@@ -30,6 +30,10 @@ case "$1 $2" in
       echo "Serve is not enabled on your tailnet. To enable, visit: https://login.example.test/f/serve"
       exec sleep 5
     fi
+    if [[ -n "${STUB_SERVE_ERROR:-}" ]]; then
+      echo "error: something went wrong" >&2
+      exit 3
+    fi
     echo "Available within your tailnet"
     ;;
   *)
@@ -41,6 +45,10 @@ esac
 
 STUB_CURL = r"""#!/usr/bin/env bash
 printf 'curl %s\n' "$*" >> "$STUB_LOG"
+if [[ -n "${STUB_CURL_FAIL:-}" ]]; then
+  echo "curl: (22) The requested URL returned error: 502" >&2
+  exit 22
+fi
 printf '{"status":"ok"}'
 """
 
@@ -99,12 +107,20 @@ def _serve_writes(calls: list[str]) -> list[str]:
     return [c for c in calls if c.startswith("serve --yes")]
 
 
+def _health_checks(calls: list[str]) -> list[str]:
+    """URLs the helper health-checked; every check must carry a time limit."""
+    checks = [c for c in calls if c.startswith("curl ")]
+    for check in checks:
+        assert "--connect-timeout" in check and "--max-time" in check, check
+    return [c.split()[-1] for c in checks]
+
+
 def test_free_port_configures_serve_and_validates_health(tmp_path: Path) -> None:
     result, calls = _run(tmp_path, {})
 
     assert result.returncode == 0, result.stderr
     assert _serve_writes(calls) == [f"serve --yes --bg --https=443 {LOCAL_URL}"]
-    assert f"curl -fsS https://{DNS_NAME}/api/v1/health" in calls
+    assert _health_checks(calls) == [f"https://{DNS_NAME}/api/v1/health"]
     assert "Tailscale HTTPS is ready" in result.stdout
 
 
@@ -114,7 +130,7 @@ def test_existing_identical_handler_is_left_unchanged(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert _serve_writes(calls) == []
     assert "leaving it unchanged" in result.stdout
-    assert f"curl -fsS https://{DNS_NAME}/api/v1/health" in calls
+    assert _health_checks(calls) == [f"https://{DNS_NAME}/api/v1/health"]
 
 
 @pytest.mark.parametrize(
@@ -129,7 +145,7 @@ def test_port_serving_something_else_is_refused(tmp_path: Path, serve_config: di
 
     assert result.returncode == 73
     assert _serve_writes(calls) == []
-    assert not any(c.startswith("curl") for c in calls)
+    assert _health_checks(calls) == []
     assert "already serves something else" in result.stderr
     assert "Nothing was changed" in result.stderr
 
@@ -139,7 +155,7 @@ def test_serve_not_enabled_exits_78(tmp_path: Path) -> None:
 
     assert result.returncode == 78
     assert "Serve is not enabled" in result.stderr
-    assert not any(c.startswith("curl") for c in calls)
+    assert _health_checks(calls) == []
 
 
 def test_custom_port_and_local_url(tmp_path: Path) -> None:
@@ -152,4 +168,39 @@ def test_custom_port_and_local_url(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert _serve_writes(calls) == ["serve --yes --bg --https=9444 http://127.0.0.1:9443"]
-    assert f"curl -fsS https://{DNS_NAME}:9444/api/v1/health" in calls
+    assert _health_checks(calls) == [f"https://{DNS_NAME}:9444/api/v1/health"]
+
+
+@pytest.mark.parametrize("port", ["0", "0443", "0x1bb", "65536", "443a", "-1"])
+def test_non_canonical_port_is_rejected_before_any_tailscale_call(tmp_path: Path, port: str) -> None:
+    # Tailscale reads --https numerically (0 means its default, 443), so an alias
+    # must never reach the conflict check or the write.
+    result, calls = _run(tmp_path, _web("443", "http://127.0.0.1:8000"), TAILSCALE_HTTPS_PORT=port)
+
+    assert result.returncode == 1
+    assert "TAILSCALE_HTTPS_PORT must be a decimal port" in result.stderr
+    assert calls == []
+
+
+def test_non_url_local_target_is_rejected(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, {}, VALT_LOCAL_URL="127.0.0.1:8443")
+
+    assert result.returncode == 1
+    assert "VALT_LOCAL_URL must be an http:// or https:// URL" in result.stderr
+    assert calls == []
+
+
+def test_failed_health_check_exits_1(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, {}, STUB_CURL_FAIL="1")
+
+    assert result.returncode == 1
+    assert "health check failed" in result.stderr
+    assert _serve_writes(calls) == [f"serve --yes --bg --https=443 {LOCAL_URL}"]
+
+
+def test_other_serve_failure_exits_1(tmp_path: Path) -> None:
+    result, calls = _run(tmp_path, {}, STUB_SERVE_ERROR="1")
+
+    assert result.returncode == 1
+    assert "tailscale serve exited with status 3" in result.stderr
+    assert _health_checks(calls) == []
