@@ -73,7 +73,8 @@ DB_PASSWORD=<output of: openssl rand -hex 24>
 # Disable new registrations after you have your account
 ENABLE_REGISTRATION=false
 
-# Your domain for CORS (comma-separated if multiple)
+# Your public HTTPS origin, for CORS and the dashboard's CSRF check
+# (comma-separated if multiple)
 ALLOWED_ORIGINS=https://valt.yourdomain.com
 
 # Disable API docs in production
@@ -146,7 +147,7 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 | `API_SECRET_KEY` | Yes | | JWT signing secret, 32+ characters; the server refuses to start when it is empty, short, or a known placeholder |
 | `ENABLE_REGISTRATION` | No | `true` | Allow new sign-ups |
 | `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
-| `ALLOWED_ORIGINS` | No | | CORS allowed origins (comma-separated) |
+| `ALLOWED_ORIGINS` | No | | Browser origins trusted for CORS and the dashboard's CSRF check (comma-separated). Behind an HTTPS proxy, list the public `https://` origin |
 | `LOG_LEVEL` | No | `info` | Log level |
 | `HOST_BIND` | No | `127.0.0.1` | Host interface for the 8443 port mapping (`0.0.0.0` to reach it from other machines) |
 | `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
@@ -261,15 +262,22 @@ Alerts to set up:
 
 For a personal homeserver, the recommended v1 shape is:
 
-- LAN URL: `http://valt.example.lan:8443`
-- Tailscale URL: `https://valt.tail1234.ts.net`
+| Client | URL | Transport |
+|---|---|---|
+| Any client that can leave the LAN (laptops, phones) | `https://valt.tail1234.ts.net` | HTTPS, terminated by Tailscale Serve |
+| A client that only ever runs on the home LAN | `http://valt.example.lan:8443` | Plain HTTP (see [LAN TLS decision](#lan-tls-decision)) |
+| A client on the server itself | `http://127.0.0.1:8443` | Loopback |
 
-Valt itself still serves plain HTTP on `8443`. Tailscale Serve terminates HTTPS
+Valt itself serves plain HTTP on `8443`. Tailscale Serve terminates HTTPS
 for the MagicDNS hostname and proxies to `http://127.0.0.1:8443`. This avoids
 certificate file management and renewal scripts while giving off-LAN clients a
 normal HTTPS URL.
 
-### Configure Valt For LAN Access
+Both URLs reach the same server, database and API keys. Moving a client from
+one URL to the other changes only its configured server URL; there is no
+server-side migration, and client cursor state is not tied to the URL.
+
+### Direct LAN exposure (plain HTTP)
 
 The Docker Compose file reads these settings from `.env`:
 
@@ -277,25 +285,55 @@ The Docker Compose file reads these settings from `.env`:
 |---|---|---|
 | `HOST_BIND` | `127.0.0.1` (loopback only) | Set to `0.0.0.0` so other devices on the LAN/Tailscale can reach the API. |
 | `SESSION_COOKIE_SECURE` | `true` (HTTPS-only cookie) | Set to `false` if you're serving the dashboard over plain HTTP. Browsers DROP cookies marked `Secure` on HTTP, which makes dashboard logins silently fail to establish a session — login looks like it works (302), but `/cloud/settings` immediately bounces back to `/cloud/login`. |
+| `ALLOWED_ORIGINS` | empty | List the HTTPS Tailscale origin (see below). |
 
 Example `.env` for a homeserver that serves LAN HTTP and Tailscale HTTPS:
 
 ```bash
 HOST_BIND=0.0.0.0
 SESSION_COOKIE_SECURE=false
-ALLOWED_ORIGINS=http://valt.example.lan:8443,https://valt.tail1234.ts.net
+ALLOWED_ORIGINS=https://valt.tail1234.ts.net
 ```
+
+`ALLOWED_ORIGINS` is the list of browser origins Valt trusts, both for CORS and
+for the same-origin (CSRF) check on cookie-authenticated changes such as
+dashboard login and API-key creation. A request's own origin is always trusted,
+which covers the LAN URL. Behind Tailscale Serve, Valt sees the proxied request
+as plain `http://`, so the dashboard's `https://valt.tail1234.ts.net` origin
+must be listed or dashboard login over the Tailscale URL fails with
+`CSRF validation failed`. CLI and SDK clients send no `Origin` header and are
+not affected.
+
+List only origins that serve Valt itself. Other services on the same machine
+often share its MagicDNS name on a different port (for example
+`https://valt.tail1234.ts.net:8080`); listing one of those lets that service's
+pages make credentialed requests to Valt. Remove stale entries when a port
+moves.
 
 If `SESSION_COOKIE_SECURE` stays `true` while `ALLOWED_ORIGINS` contains
 HTTP origins, Valt logs a `WARNING` at startup describing the
 mismatch — check `docker compose logs api` if dashboard logins behave
 oddly.
 
+`ALLOWED_ORIGINS` and the other `.env` settings are read when the container
+starts. Apply a change with `docker compose up -d api` (a plain `restart` keeps
+the old environment).
+
 ### Enable Tailscale HTTPS
 
-Tailscale Serve must be enabled for the tailnet before the server can advertise
-an HTTPS endpoint. Tailscale documents the current command shape in its
-[`tailscale serve` reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+Prerequisites, set once by a tailnet admin in the Tailscale admin console:
+MagicDNS enabled, and HTTPS Certificates enabled on the DNS page. Tailscale
+issues certificates through Let's Encrypt, so the machine name and tailnet
+name are published in public Certificate Transparency logs; do not use a
+machine name that contains anything sensitive.
+
+**Certificate path.** Tailscale Serve obtains the certificate for the node's
+MagicDNS name (`valt.tail1234.ts.net`) and renews it automatically; the
+Tailscale daemon holds it and terminates TLS. There are no certificate files to
+install, rotate or reload. Do not export one with `tailscale cert` for this
+setup: an exported file is yours to renew every 90 days and to reload into
+whatever serves it.
+
 Then run the helper on the homeserver:
 
 ```bash
@@ -308,9 +346,27 @@ The helper runs:
 tailscale serve --yes --bg --https=443 http://127.0.0.1:8443
 ```
 
+It changes nothing when the node's HTTPS port already serves something else:
+it prints the existing handler and exits with code `73`. Pick another port with
+`TAILSCALE_HTTPS_PORT`, or remove the existing handler first. When the port
+already proxies to Valt, the helper leaves it unchanged and only validates.
+If you remapped Valt's host port (for example in a
+`docker-compose.override.yml`), point the helper at it:
+
+```bash
+VALT_LOCAL_URL=http://127.0.0.1:9443 ./scripts/configure-tailscale-https.sh
+```
+
 If Serve is disabled for the tailnet, the helper prints Tailscale's enablement
 URL and exits with code `78`. Open that URL as a tailnet admin, enable Serve,
-then rerun the helper.
+then rerun the helper. Tailscale documents the command shape in its
+[`tailscale serve` reference](https://tailscale.com/docs/reference/tailscale-cli/serve).
+
+The Serve configuration persists across reboots. To remove it:
+
+```bash
+tailscale serve --https=443 off
+```
 
 Validate both access paths:
 
@@ -333,13 +389,27 @@ configuration:
 valt init --server http://valt.example.lan:8443
 ```
 
-### LAN TLS Decision
+### LAN TLS decision
 
-`valt.example.lan` remains HTTP-only for v1. The LAN is treated as trusted for this
-personal deployment, and adding TLS for `.lan` would require distributing a
-private CA root or self-signed certificate to every client. Revisit this if the
-LAN becomes less trusted, such as shared guest devices, IoT devices, or broader
-household access.
+`valt.example.lan` remains HTTP-only for v1.
+
+**Trust assumption.** Every device on the LAN segment is trusted. Over plain
+HTTP, any device that can observe or alter LAN traffic can read API keys
+(sent as bearer tokens on every request), dashboard session cookies and synced
+content, and can modify responses. Tailscale traffic is encrypted end to end
+and does not depend on this assumption.
+
+**Why not LAN TLS in v1.** `.lan` names are not public, so no public CA issues
+certificates for them. Validated LAN TLS means distributing a private CA root
+(mkcert, smallstep) or a self-signed certificate to every client, or running
+a reverse proxy (for example Caddy) with an internal CA, or using a real domain
+name with DNS-01 validation and LAN-only DNS records. Each adds a certificate
+lifecycle to own.
+
+**Revisit trigger.** Revisit as soon as the LAN carries devices you would not
+hand an API key to: IoT devices, guest devices, other people's machines, or a
+second network the server is attached to. Until then, prefer the HTTPS
+Tailscale URL for any client that can use it.
 
 ### Auto-start Docker on boot (macOS homeserver)
 
