@@ -870,7 +870,7 @@ These tests use the existing test fixtures (`conftest.py`) and do not require ex
 5. Update existing CLI tests
 6. Run full test suite (`pytest`, `ruff`, `mypy`)
 7. Update `docs/api-reference.md` with SDK usage examples
-8. Commit as single feature branch, external review via `/review-package`
+8. Commit as single feature branch, then an external review
 
 No new dependencies. The SDK uses `httpx` and `pydantic`, both already in `pyproject.toml`.
 

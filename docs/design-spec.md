@@ -37,7 +37,7 @@ The tenant schema contains a single generic table: **entries**. This is the core
 entries
   id              UUID PK
   change_seq      BIGINT NOT NULL        -- server-assigned monotonic sequence (sync cursor)
-  producer        VARCHAR(100) NOT NULL   -- tool namespace: "bloon", "contextify", "gcal"
+  producer        VARCHAR(100) NOT NULL   -- tool namespace: "bloon", "contextify", "calendar"
   kind            VARCHAR(100) NOT NULL   -- record type within producer: "task", "config"
   source_id       VARCHAR(255) NOT NULL    -- client-side unique ID for idempotent push
   schema_version  INTEGER DEFAULT 1       -- client content schema version (for evolution)
@@ -61,7 +61,7 @@ entries
 - GIN index on `search_vector` -- FTS
 
 **Key design decisions:**
-- `producer` separates tool namespaces so bloon task "pd-42" and gcal event "42" never collide in a multi-tool tenant.
+- `producer` separates tool namespaces so bloon task "pd-42" and calendar event "42" never collide in a multi-tool tenant.
 - `source_id` is NOT NULL. All synced records must have a client-assigned unique ID. This ensures the `UNIQUE(producer, source_id)` constraint is enforceable (PostgreSQL allows multiple NULLs in unique constraints, which would break idempotency).
 - `change_seq` is a server-assigned monotonic BIGINT. **Write serialization per tenant** (via PostgreSQL advisory lock) ensures sequence values are assigned in commit order. See "Write Serialization" below.
 - `schema_version` lets clients declare their content format version, enabling forward-compatible content evolution without server-side migrations.
