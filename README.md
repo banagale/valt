@@ -15,12 +15,12 @@ Valt gives any CLI tool that keeps local data (SQLite, JSON, config files) a pro
 The client (SDK and CLI) needs Python 3.13+ and [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv tool install git+https://github.com/banagale/valt
+uv tool install valt
 # or, from a clone
 git clone https://github.com/banagale/valt && cd valt && uv tool install .
 ```
 
-To use the SDK from another project, add it as a dependency: `uv add "valt @ git+https://github.com/banagale/valt"`. The base install pulls in only httpx, pydantic, click and rich; the server dependencies live in the `server` extra.
+To use the SDK from another project, add it as a dependency: `uv add valt`. The base install pulls in only httpx, pydantic, click and rich; the server dependencies live in the `server` extra.
 
 ## Run a server
 
@@ -42,7 +42,7 @@ Then create an account and an API key:
 2. Open `http://localhost:8443/cloud/settings`, create an API key, and copy it. It is shown once and starts with `vlt_`.
 3. Run `valt init --server http://localhost:8443 --key vlt_...` on each client machine.
 
-See [docs/deployment.md](docs/deployment.md) for production setup with a reverse proxy, Tailscale, backups and migrations.
+See [docs/deployment.md](https://github.com/banagale/valt/blob/main/docs/deployment.md) for production setup with a reverse proxy, Tailscale, backups and migrations.
 
 ## Usage
 
@@ -128,11 +128,11 @@ with Valt(api_key="vlt_...", base_url="https://valt.example.com") as client:
         print(entry.change_seq, entry.source_id)
 ```
 
-There is no default server: pass `base_url` explicitly. `Valt.from_config()` reads the file `valt init` writes; `Valt.from_env()` reads `VALT_API_KEY` and `VALT_BASE_URL` (both required). A missing URL raises `ValtError` saying how to set one. `client.sync.iter_pull()` pages through everything, and `FileCursorStore` persists a cursor between runs. See [docs/sdk/design-client-sdk.md](docs/sdk/design-client-sdk.md) for the design.
+There is no default server: pass `base_url` explicitly. `Valt.from_config()` reads the file `valt init` writes; `Valt.from_env()` reads `VALT_API_KEY` and `VALT_BASE_URL` (both required). A missing URL raises `ValtError` saying how to set one. `client.sync.iter_pull()` pages through everything, and `FileCursorStore` persists a cursor between runs. See [docs/sdk/design-client-sdk.md](https://github.com/banagale/valt/blob/main/docs/sdk/design-client-sdk.md) for the design.
 
 ## API
 
-Full documentation: [docs/api-reference.md](docs/api-reference.md).
+Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blob/main/docs/api-reference.md).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
@@ -194,7 +194,7 @@ uv run alembic upgrade head
 uv run uvicorn valt.server.main:app --reload --port 8443
 ```
 
-Contributor conventions are in [AGENTS.md](AGENTS.md). Report security issues as described in [SECURITY.md](SECURITY.md).
+Contributor conventions are in [AGENTS.md](https://github.com/banagale/valt/blob/main/AGENTS.md). Report security issues as described in [SECURITY.md](https://github.com/banagale/valt/blob/main/SECURITY.md).
 
 ## About
 
@@ -202,4 +202,4 @@ Built by the team behind [Contextify](https://contextify.sh), we build tools tha
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/banagale/valt/blob/main/LICENSE).
