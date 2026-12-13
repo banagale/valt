@@ -10,6 +10,8 @@ Valt gives any CLI tool that keeps local data (SQLite, JSON, config files) a pro
 - **Protocol:** generic and idempotent. An entry is `(producer, kind, source_id, content)`; the server assigns a monotonically increasing `change_seq` that clients use as their pull cursor.
 - **Client:** a Python SDK (`valt.client`) for tools to import, and a small `valt` CLI for setup, scripting and debugging.
 
+[Bloon](https://github.com/banagale/bloon), a command-line task manager, is an example client: it uses Valt to sync its tasks across machines.
+
 ## Install
 
 The client (SDK and CLI) needs Python 3.13+ and [uv](https://docs.astral.sh/uv/):
@@ -24,7 +26,7 @@ To use the SDK from another project, add it as a dependency: `uv add valt`. The 
 
 ## Run a server
 
-The server runs with Docker Compose:
+The server runs from a source checkout, with Docker Compose or directly (see [Development](#development)). The PyPI package is the client; it does not include the database migrations, so it cannot run a server on its own.
 
 ```bash
 git clone https://github.com/banagale/valt && cd valt
@@ -40,7 +42,7 @@ Then create an account and an API key:
 
 1. Open `http://localhost:8443/cloud/register` and create an account. Registration is open until the first account exists and then closes itself; set `REGISTRATION_ENABLED=true` to allow more accounts.
 2. Open `http://localhost:8443/cloud/settings`, create an API key, and copy it. It is shown once and starts with `vlt_`.
-3. Run `valt init --server http://localhost:8443 --key vlt_...` on each client machine.
+3. Run `valt init --server http://localhost:8443 --key vlt_...` on each client machine, with the URL that machine reaches the server at.
 
 See [docs/deployment.md](https://github.com/banagale/valt/blob/main/docs/deployment.md) for production setup with a reverse proxy, Tailscale, backups and migrations.
 
@@ -69,7 +71,7 @@ valt init --server https://valt.example.com --key vlt_...
 valt push --file PATH [--json-output]
 ```
 
-Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool) are optional. Pushing an entry with the same `producer` + `source_id` updates it when its content, `metadata` or `schema_version` differs (or when it was deleted), and skips it when all of them match.
+Pushes entries from a JSON array or a JSONL file. Each entry needs `producer`, `kind`, `source_id` and `content` (a string); `metadata` (object), `schema_version` (int, default 1) and `is_deleted` (bool) are optional. Pushing an entry with the same `producer` + `source_id` updates it when its content, `kind`, `metadata` or `schema_version` differs (or when it was deleted), and skips it when all of them match. The whole file is one batch: it is applied completely or not at all, within the server's [push limits](https://github.com/banagale/valt/blob/main/docs/api-reference.md#post-apiv1syncpush) (1,000 entries by default).
 
 To delete an entry, push it again with `"is_deleted": true` (content is still required). It stays in pulls as a tombstone so other machines can apply the delete, and drops out of `valt status` counts and search.
 
@@ -87,7 +89,7 @@ valt push --file entries.jsonl
 valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
 ```
 
-Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100; the server allows at most 1000). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
 
 The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
@@ -111,7 +113,7 @@ Shows live (non-deleted) entry counts in total and by producer and kind, and the
 valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
 ```
 
-Full-text search (PostgreSQL) across the tenant's live entries, ranked by relevance. Every word must match; words are stemmed (`tomatoes` matches `tomato`), common stopwords are ignored, and quotes, `OR` and `-term` have no special meaning. `--limit` defaults to 20. The human view shows `producer / kind / source_id` and a highlighted snippet for each hit; `--json-output` returns `{"results": [...], "total": N}`.
+Full-text search (PostgreSQL) across the tenant's live entries, ranked by relevance. Every word must match; words are stemmed (`tomatoes` matches `tomato`), common stopwords are ignored, and quotes, `OR` and `-term` have no special meaning. `--limit` defaults to 20 (the server allows at most 200). The human view shows `producer / kind / source_id` and a highlighted snippet for each hit; `--json-output` returns `{"results": [...], "total": N}`.
 
 ```bash
 valt search "indexing" --producer example --json-output
@@ -138,8 +140,8 @@ Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blo
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/health` | None | Server health check |
-| POST | `/api/v1/auth/register` | None | Create account |
-| POST | `/api/v1/auth/login` | None | Log in, get JWT cookie |
+| POST | `/api/v1/auth/register` | None | Create account; returns a session token |
+| POST | `/api/v1/auth/login` | None | Log in; returns a session token and sets the session cookie |
 | POST | `/api/v1/auth/api-keys` | JWT | Create API key |
 | GET | `/api/v1/auth/api-keys` | JWT | List API keys |
 | DELETE | `/api/v1/auth/api-keys/{id}` | JWT | Revoke API key |
@@ -151,6 +153,8 @@ Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blo
 | PATCH | `/api/v1/account` | JWT | Update email or password |
 | DELETE | `/api/v1/account` | JWT | Deactivate the account and request operator purge |
 | GET | `/api/v1/account/export` | JWT | Account and tenant metadata as JSON |
+
+"JWT" routes take the session token as an `Authorization: Bearer` header or the session cookie; cookie requests that change state must pass a same-origin check. See [Authentication](https://github.com/banagale/valt/blob/main/docs/api-reference.md#authentication).
 
 The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`); `/` redirects to the login page.
 
@@ -167,14 +171,15 @@ Server settings come from environment variables; with Docker Compose, set them i
 | `REGISTRATION_ENABLED` | `false` | Sign-up is open until the first account exists, then closed. `true` keeps it open. |
 | `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |
 | `SESSION_COOKIE_SECURE` | `true` | Set `false` when the dashboard is served over plain HTTP. |
-| `ALLOWED_ORIGINS` | (empty) | Comma-separated CORS / same-origin allowlist for the dashboard. |
+| `ALLOWED_ORIGINS` | (empty) | Comma-separated browser origins trusted for CORS and the same-origin check. Behind an HTTPS proxy, list the public `https://` origin. |
 | `TRUSTED_PROXY_IPS` | (empty) | Comma-separated proxy addresses or CIDR networks whose `X-Forwarded-For` and `X-Forwarded-Proto` are honoured; empty trusts no one, and `*` or a malformed entry stops startup. Run the [peer check](https://github.com/banagale/valt/blob/main/docs/deployment.md#4-proxy-trust-trusted_proxy_ips) before setting it. |
 | `ENABLE_DOCS` | `false` | Expose `/docs` and `/redoc`. |
-| `LOG_LEVEL` | `info` | debug, info, warning, error. |
-| `JWT_TOKEN_EXPIRE_HOURS` | `24` | Dashboard session length. |
+| `LOG_LEVEL` | `info` | debug, info, warning, error, critical. |
+| `JWT_TOKEN_EXPIRE_HOURS` | `24` | Session token and cookie lifetime, in hours. |
+| `SYNC_MAX_REQUEST_BYTES`, `SYNC_MAX_BATCH_SIZE`, `SYNC_MAX_CONTENT_BYTES`, `SYNC_MAX_METADATA_BYTES` | `10485760`, `1000`, `1048576`, `65536` | Push limits: raw body bytes, entries per push, content bytes and metadata bytes per entry. |
 | `ERROR_MONITORING_ENABLED`, `SENTRY_DSN` | `false`, (empty) | Optional Sentry error tracking. |
 
-`LOG_FORMAT` no longer exists. When upgrading, remove it from `.env`; see [Upgrading to the non-root image and proxy trust setting](https://github.com/banagale/valt/blob/main/docs/deployment.md#upgrading-to-the-non-root-image-and-proxy-trust-setting) for the other redeploy steps.
+Upgrading an existing install? Several settings were removed or renamed; see [Upgrading](https://github.com/banagale/valt/blob/main/docs/deployment.md#upgrading).
 
 ## Development
 
