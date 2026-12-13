@@ -430,6 +430,17 @@ def test_pull_all_writes_nothing_when_a_page_fails(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_status_prints_sdk_error_as_text() -> None:
+    from valt.client import ValtResponseError
+
+    error = ValtResponseError("200: [example] invalid response", status_code=200, request_id="example-request")
+    with patch("valt.cli.Valt.from_config", side_effect=error):
+        result = make_runner().invoke(cli, ["status"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "Error: 200: [example] invalid response (request_id: example-request)\n"
+
+
 def test_status_with_config(tmp_path: Path) -> None:
     mock_status_resp = MagicMock()
     mock_status_resp.total_entries = 5

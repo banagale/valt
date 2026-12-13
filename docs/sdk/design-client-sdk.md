@@ -36,7 +36,7 @@ The SDK returns `next_cursor` from every pull; the caller persists it wherever i
 
 ### No automatic retries
 
-The SDK makes one attempt per call. The calling tool decides its own tolerance for latency and failure. Exceptions carry what a retry needs: `retryable`, `retry_after` on rate limits, and `request_id` on every server error. **Not implemented:** built-in retries with backoff.
+The SDK makes one attempt per call. The calling tool decides its own tolerance for latency and failure. Exceptions expose `retryable`, `retry_after` on rate limits, and `request_id` when the response includes one. **Not implemented:** built-in retries with backoff.
 
 ---
 
@@ -132,11 +132,12 @@ The models in `valt/client/models.py` mirror the server's response schemas but a
 
 ## 6. Errors
 
-Every failure raises a subclass of `ValtError`. Only a 2xx response is success.
+API calls report failures through the `ValtError` hierarchy. A successful call requires a 2xx response with a body that matches the expected model.
 
 | Condition | Exception | `retryable` |
 |---|---|---|
-| Connection failure, timeout, or an invalid server URL | `ValtConnectionError` | yes |
+| Transport failure (including a timeout or protocol failure) or an invalid server URL | `ValtConnectionError` | yes |
+| 2xx with invalid JSON or a body that fails response validation | `ValtResponseError` | no |
 | 401 | `ValtAuthError` | no |
 | 403 | `ValtForbiddenError` | no |
 | 404 | `ValtNotFoundError` | no |
@@ -147,7 +148,7 @@ Every failure raises a subclass of `ValtError`. Only a 2xx response is success.
 | 5xx | `ValtServerError` | yes |
 | Anything else, including 3xx and 413 | `ValtError` | no |
 
-Each exception carries `status_code`, `request_id` (from `X-Request-ID`), `error_code` (from an `error` or `error_code` field in the body, when present) and the parsed JSON `body`. The message turns FastAPI validation errors into one readable line per field, and says when a non-JSON response suggests the URL is not a Valt server. `iter_pull` raises `ValtError` if the server returns `has_more` without advancing the cursor, instead of looping forever.
+Exceptions provide `status_code` and `request_id` (from `X-Request-ID`) when available. For HTTP errors with a JSON object body, the exception also exposes that object as `body` and reads `error_code` from its `error` or `error_code` field, if present. Other body shapes still use the HTTP status to select the exception. The message formats FastAPI validation errors and identifies HTML responses that suggest a wrong server URL. `iter_pull` raises `ValtError` if the server returns `has_more` without advancing the cursor.
 
 `ValtStaleCursorError` is reserved: the server keeps every tombstone and never reports a stale cursor today. A client that catches it should restart from cursor 0.
 

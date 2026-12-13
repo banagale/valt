@@ -15,7 +15,7 @@ from valt.client.models import (
     SyncEntry,
     SyncStatus,
 )
-from valt.client.transport import request
+from valt.client.transport import parse_response, request
 
 
 class SyncService:
@@ -36,7 +36,7 @@ class SyncService:
         if idempotency_key:
             payload["idempotency_key"] = idempotency_key
         resp = request(self._client, "POST", "/api/v1/sync/push", json=payload)
-        return PushResponse(**resp.json())
+        return parse_response(resp, PushResponse)
 
     def pull(
         self,
@@ -52,7 +52,7 @@ class SyncService:
         if kinds:
             params["kinds"] = ",".join(kinds)
         resp = request(self._client, "GET", "/api/v1/sync/pull", params=params)
-        return PullResponse(**resp.json())
+        return parse_response(resp, PullResponse)
 
     def iter_pull(
         self,
@@ -107,4 +107,4 @@ class SyncService:
     def status(self) -> SyncStatus:
         """Get sync status for the authenticated tenant."""
         resp = request(self._client, "GET", "/api/v1/sync/status")
-        return SyncStatus(**resp.json())
+        return parse_response(resp, SyncStatus)

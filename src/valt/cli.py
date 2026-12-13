@@ -30,10 +30,12 @@ MAX_SEARCH_LIMIT = 200
 
 def _handle_error(exc: ValtError) -> None:
     """Print a user-friendly error and exit."""
+    message = Text()
+    message.append("Error: ", style="bold red")
+    message.append(str(exc))
     if exc.request_id:
-        err_console.print(f"[bold red]Error:[/bold red] {exc} (request_id: {exc.request_id})")
-    else:
-        err_console.print(f"[bold red]Error:[/bold red] {exc}")
+        message.append(f" (request_id: {exc.request_id})")
+    err_console.print(message)
     sys.exit(1)
 
 

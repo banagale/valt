@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 
 from valt.client.models import SearchResponse
-from valt.client.transport import request
+from valt.client.transport import parse_response, request
 
 
 class SearchService:
@@ -28,4 +28,4 @@ class SearchService:
         if kinds:
             params["kinds"] = ",".join(kinds)
         resp = request(self._client, "GET", "/api/v1/search", params=params)
-        return SearchResponse(**resp.json())
+        return parse_response(resp, SearchResponse)

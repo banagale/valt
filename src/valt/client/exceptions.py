@@ -73,6 +73,10 @@ class ValtServerError(ValtError):
         return True
 
 
+class ValtResponseError(ValtError):
+    """A successful HTTP response contained invalid JSON or unexpected data."""
+
+
 class ValtConnectionError(ValtError):
     """Network connectivity failure."""
 
