@@ -144,7 +144,7 @@ async def sync_push(
     """Push a batch of entries to the tenant's data store.
 
     All entries are applied atomically within a single transaction.
-    Duplicates (same producer + source_id with matching content_hash) are skipped.
+    Identical live entries and repeated tombstones are skipped.
     """
     entries = body.entries
 
@@ -212,7 +212,7 @@ async def sync_push(
         # Check if entry already exists
         existing = await db.execute(
             text(
-                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version "
+                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version, kind "
                 f"FROM {schema}.entries "
                 f"WHERE producer = :producer AND source_id = :source_id"
             ),
@@ -231,6 +231,7 @@ async def sync_push(
                     text(
                         f"UPDATE {schema}.entries SET "
                         f"is_deleted = true, "
+                        f"kind = :kind, "
                         f"content_hash = :content_hash, "
                         f"deleted_at = :deleted_at, "
                         f"change_seq = nextval('{schema}.change_seq'), "
@@ -238,6 +239,7 @@ async def sync_push(
                         f"WHERE id = :id"
                     ),
                     {
+                        "kind": entry.kind,
                         "content_hash": entry_hash,
                         "deleted_at": datetime.now(UTC),
                         "updated_at": datetime.now(UTC),
@@ -248,18 +250,19 @@ async def sync_push(
             elif (
                 entry_hash == row["content_hash"]
                 and not row["is_deleted"]
+                and entry.kind == row["kind"]
                 and _same_metadata(entry.metadata, row["metadata"])
                 and entry.schema_version == row["schema_version"]
             ):
                 # Nothing the client sent differs from what is stored: skip
                 skipped += 1
             else:
-                # Content, metadata or schema_version changed, or a tombstoned
-                # entry is being pushed live again: update
+                # A field changed or a tombstoned entry is being pushed live again.
                 new_version = row["version"] + 1
                 await db.execute(
                     text(
                         f"UPDATE {schema}.entries SET "
+                        f"kind = :kind, "
                         f"content = :content, "
                         f"metadata = :metadata, "
                         f"content_hash = :content_hash, "
@@ -272,6 +275,7 @@ async def sync_push(
                         f"WHERE id = :id"
                     ),
                     {
+                        "kind": entry.kind,
                         "content": entry.content,
                         "metadata": json.dumps(entry.metadata) if entry.metadata else None,
                         "content_hash": entry_hash,

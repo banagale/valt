@@ -667,7 +667,9 @@ def _content_sha(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
-async def _push_against_stored_row(monkeypatch, entry: dict, stored: dict) -> tuple[dict, list[str]]:
+async def _push_against_stored_row(
+    monkeypatch, entry: dict, stored: dict, *, updates: list[dict] | None = None
+) -> tuple[dict, list[str]]:
     """Push one entry while the DB already holds ``stored`` for its (producer, source_id).
 
     Returns the response body and the SQL statements that ran, so a test can see
@@ -678,11 +680,21 @@ async def _push_against_stored_row(monkeypatch, entry: dict, stored: dict) -> tu
     from valt.server.middleware.auth import get_api_key_auth
 
     statements: list[str] = []
-    row = {"id": "row-1", "version": 1, "is_deleted": False, "schema_version": 1, "metadata": None, **stored}
+    row = {
+        "id": "row-1",
+        "kind": "note",
+        "version": 1,
+        "is_deleted": False,
+        "schema_version": 1,
+        "metadata": None,
+        **stored,
+    }
 
     async def mock_execute(query, *args, **kwargs):
         sql = str(query)
         statements.append(sql)
+        if updates is not None and sql.startswith("UPDATE"):
+            updates.append(args[0])
         result = MagicMock()
         result.scalar_one_or_none.return_value = "tenant_test"
         result.mappings.return_value.first.return_value = row if "SELECT id, content_hash" in sql else None
@@ -767,3 +779,38 @@ async def test_push_live_entry_over_tombstone_with_same_content_resurrects(monke
     )
     assert body["updated"] == 1
     assert any("is_deleted = false" in s for s in statements)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_deleted", "incoming_deleted", "result"),
+    [(False, False, "updated"), (False, True, "deleted"), (True, False, "updated"), (True, True, "skipped")],
+)
+async def test_push_kind_change_for_existing_entry(
+    monkeypatch, stored_deleted: bool, incoming_deleted: bool, result: str
+) -> None:
+    entry = {**_make_entry(kind="task", content="same"), "is_deleted": incoming_deleted}
+    stored = {"content_hash": _content_sha("same"), "is_deleted": stored_deleted}
+    updates: list[dict] = []
+    body, statements = await _push_against_stored_row(monkeypatch, entry, stored, updates=updates)
+
+    assert body == {count: int(count == result) for count in ("created", "updated", "skipped", "deleted")}
+    if result == "skipped":
+        assert not updates
+        return
+
+    (sql,) = (statement for statement in statements if statement.startswith("UPDATE"))
+    (params,) = updates
+    assert "kind = :kind" in sql
+    assert "change_seq = nextval(" in sql
+    assert params["kind"] == "task"
+    if result == "updated":
+        assert "version = :version" in sql
+        assert "is_deleted = false" in sql
+        assert params["version"] == 2
+        repeat, _ = await _push_against_stored_row(
+            monkeypatch, entry, {**stored, "kind": params["kind"], "is_deleted": False, "version": params["version"]}
+        )
+        assert repeat == {"created": 0, "updated": 0, "skipped": 1, "deleted": 0}
+    else:
+        assert "is_deleted = true" in sql
