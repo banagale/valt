@@ -23,6 +23,10 @@ from valt.client.config import default_config_path, save_config
 console = Console()
 err_console = Console(stderr=True)
 
+# Match the server's query limits without importing server dependencies.
+MAX_PULL_LIMIT = 1000
+MAX_SEARCH_LIMIT = 200
+
 
 def _handle_error(exc: ValtError) -> None:
     """Print a user-friendly error and exit."""
@@ -238,7 +242,11 @@ def push(file_path: str, json_output: bool) -> None:
     help="Return entries with change_seq greater than this.",
 )
 @click.option(
-    "--limit", default=100, show_default=True, type=click.IntRange(min=1), help="Maximum number of entries to return."
+    "--limit",
+    default=100,
+    show_default=True,
+    type=click.IntRange(min=1, max=MAX_PULL_LIMIT),
+    help="Maximum number of entries to return.",
 )
 @click.option("--out", "out_path", default=None, type=click.Path(), help="Write output to this file instead of stdout.")
 @click.option(
@@ -346,7 +354,13 @@ def status(json_output: bool) -> None:
 @click.argument("query")
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
-@click.option("--limit", default=20, show_default=True, type=click.IntRange(min=1), help="Maximum number of results.")
+@click.option(
+    "--limit",
+    default=20,
+    show_default=True,
+    type=click.IntRange(min=1, max=MAX_SEARCH_LIMIT),
+    help="Maximum number of results.",
+)
 @click.option("--json-output", "--json", "json_output", is_flag=True, default=False, help="Output as JSON.")
 def search(query: str, producer: str | None, kind: str | None, limit: int, json_output: bool) -> None:
     """Search entries (PostgreSQL full-text search, ranked by relevance).

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 from click.testing import CliRunner
+from fastapi import FastAPI
 
 from valt.cli import cli, err_console
 
@@ -476,6 +477,35 @@ def test_pull_rejects_bad_limit_and_cursor_locally() -> None:
     runner = make_runner()
     assert runner.invoke(cli, ["pull", "--limit", "0"]).exit_code == 2
     assert runner.invoke(cli, ["pull", "--cursor", "-1"]).exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("args", "path", "service", "method"),
+    [
+        (["pull"], "/api/v1/sync/pull", "sync", "pull"),
+        (["search", "hello"], "/api/v1/search", "search", "query"),
+    ],
+)
+def test_limit_matches_server(app: FastAPI, args: list[str], path: str, service: str, method: str) -> None:
+    parameters = app.openapi()["paths"][path]["get"]["parameters"]
+    limit_schema = next(parameter["schema"] for parameter in parameters if parameter["name"] == "limit")
+    cap = limit_schema["maximum"]
+
+    runner = make_runner()
+    with patch("valt.cli.Valt.from_config") as from_config:
+        for invalid in (limit_schema["minimum"] - 1, cap + 1):
+            result = runner.invoke(cli, [*args, "--limit", str(invalid)])
+            assert result.exit_code == 2, result.output
+            assert "Invalid value for '--limit'" in result.output
+        from_config.assert_not_called()
+
+        client = from_config.return_value.__enter__.return_value
+        request = getattr(getattr(client, service), method)
+        request.return_value.model_dump.return_value = {}
+        result = runner.invoke(cli, [*args, "--limit", str(cap), "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert request.call_args.kwargs["limit"] == cap
 
 
 def test_search_rejects_empty_query() -> None:

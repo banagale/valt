@@ -142,7 +142,7 @@ valt status [--json-output]                live entry counts and highest change_
 valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
 ```
 
-`valt init` uses `VALT_BASE_URL` and `VALT_API_KEY` when the corresponding flags are omitted and prompts for missing values.
+`valt init` uses `VALT_BASE_URL` and `VALT_API_KEY` when the corresponding flags are omitted and prompts for missing values. The CLI accepts `--limit` values from 1 to 1000 for pull and from 1 to 200 for search, matching the server.
 
 API keys are created and revoked in the dashboard or through the API. **Not implemented:** a `valt keys` command and login from the CLI without copying a key.
 
