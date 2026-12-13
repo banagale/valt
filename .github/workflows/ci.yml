@@ -50,8 +50,10 @@ jobs:
         with:
           python-version: "3.13"
       - run: uv sync --extra dev
-      # Seeds tenant data at 003, then runs upgrade head, downgrade 003,
-      # upgrade head and alembic check, asserting the catalog at each step.
+      # Seeds tenant and deletion data at 003, steps through each revision
+      # with targeted downgrades, then runs a full head -> 003 -> head round
+      # trip (007 restores schema only: emails stay lowercased) and alembic
+      # check, asserting the catalog and data at each step.
       - run: uv run python scripts/migration_smoke.py
         env:
           DATABASE_URL: postgresql+asyncpg://valt:valt@localhost:5432/valt

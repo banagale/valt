@@ -17,6 +17,7 @@ build/
 # Local secrets and backups (never commit)
 .env.*
 !.env.example
+!.env.source.example
 *.pem
 *.key
 *.gpg

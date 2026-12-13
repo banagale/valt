@@ -10,8 +10,8 @@ The script refuses to touch a database that already has tables. It:
 
 1. Upgrades to 003 and seeds 003-era state: two registered tenant schemas
    (one inactive) built with the 003 tenant DDL, each holding an entry; one
-   unregistered schema with the same table; and rows in devices,
-   sync_sessions and usage_events.
+   unregistered schema with the same table; rows in devices, sync_sessions
+   and usage_events; and a deleted_tenants record with its purge_due_at.
 2. Registers an unsafe schema name and checks that ``upgrade head`` fails and
    leaves the database at 003 with nothing changed.
 3. Upgrades to head and checks that the retired tables and columns are gone,
@@ -19,10 +19,16 @@ The script refuses to touch a database that already has tables. It:
 4. Creates a tenant with the current code (no device_id), downgrades to 003
    and checks that structure (not data) is restored, including device_id on
    that new tenant.
-5. Upgrades to 004 again, then checks the later revisions: users.token_version
+5. Upgrades to 004 again, then checks the later revisions: the purge_due_at
+   drop (including a downgrade to 004 and back), users.token_version
    (including a downgrade to 005 and back), and the email lowercasing, which
    must refuse to run while two accounts differ only by letter case.
-6. Runs ``alembic check``.
+6. Runs a full head -> 003 -> head round trip with a deletion record created
+   at head. Downgrade restores purge_due_at as NOT NULL, backfilled with the
+   legacy 30-day rule. 007 is irreversible in data, so emails stay lowercased
+   through the downgrade (only the schema goes back) and the second upgrade
+   leaves them unchanged.
+7. Runs ``alembic check``.
 """
 
 from __future__ import annotations
@@ -44,6 +50,7 @@ UNREGISTERED_SCHEMA = "unregistered_example"
 
 RETIRED_TABLES = ("devices", "sync_sessions", "usage_events")
 RETIRED_TENANT_COLUMNS = ("plan", "stripe_customer_id", "entry_count", "storage_bytes")
+HEAD = "007"
 
 
 def database_url() -> str:
@@ -166,10 +173,19 @@ async def seed_003(conn: asyncpg.Connection) -> None:
     )
     await conn.execute("INSERT INTO sync_sessions (tenant_id, device_id) VALUES ('tenant-1', 'device-example')")
     await conn.execute("INSERT INTO usage_events (tenant_id, event_type) VALUES ('tenant-1', 'push')")
+    await conn.execute(
+        "INSERT INTO deleted_tenants (id, original_tenant_id, slug, owner_id, deletion_requested_at, purge_due_at) "
+        "VALUES ('deleted-1', 'tenant-0', 'example-0', 'user-1', "
+        "'2026-01-01T00:00:00Z', '2026-01-31T00:00:00Z')"
+    )
 
 
 async def assert_retired_state_absent(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
     check(await version(conn) == "004", "alembic_version is 004")
+    await assert_retired_tables_absent(conn, registered)
+
+
+async def assert_retired_tables_absent(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
     for table in RETIRED_TABLES:
         check(not await table_exists(conn, f"public.{table}"), f"table {table} dropped")
     check(not await table_exists(conn, "public.ix_devices_device_id"), "index ix_devices_device_id dropped")
@@ -198,6 +214,45 @@ async def create_current_tenant() -> str:
             return schema_name
     finally:
         await engine.dispose()
+
+
+async def deleted_tenants(conn: asyncpg.Connection) -> list[tuple]:
+    rows = await conn.fetch(
+        "SELECT id, original_tenant_id, slug, owner_id, deletion_requested_at FROM deleted_tenants ORDER BY id"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def assert_purge_due_at_restored(conn: asyncpg.Connection) -> None:
+    """purge_due_at is back as 001 defined it, backfilled with the legacy rule."""
+    nullable = await conn.fetchval(
+        "SELECT is_nullable FROM information_schema.columns "
+        "WHERE table_schema = 'public' AND table_name = 'deleted_tenants' AND column_name = 'purge_due_at'"
+    )
+    check(nullable == "NO", "deleted_tenants.purge_due_at restored NOT NULL")
+    check(
+        await conn.fetchval(
+            "SELECT count(*) FROM deleted_tenants "
+            "WHERE purge_due_at IS DISTINCT FROM deletion_requested_at + interval '30 days'"
+        )
+        == 0,
+        "purge_due_at backfilled as deletion_requested_at + 30 days",
+    )
+
+
+async def check_purge_due_at(conn: asyncpg.Connection) -> None:
+    print("== upgrade 005: deleted_tenants.purge_due_at", flush=True)
+    records = await deleted_tenants(conn)
+    alembic("upgrade", "005")
+    check(not await column_exists(conn, "public", "deleted_tenants", "purge_due_at"), "purge_due_at dropped")
+    check(await deleted_tenants(conn) == records, "deletion records intact")
+
+    print("== downgrade 004 and upgrade 005", flush=True)
+    alembic("downgrade", "004")
+    await assert_purge_due_at_restored(conn)
+    check(await deleted_tenants(conn) == records, "deletion records intact")
+    alembic("upgrade", "005")
+    check(not await column_exists(conn, "public", "deleted_tenants", "purge_due_at"), "purge_due_at dropped again")
 
 
 async def check_token_version(conn: asyncpg.Connection) -> None:
@@ -243,6 +298,41 @@ async def check_lowercase_emails(conn: asyncpg.Connection) -> None:
     after = await emails(conn)
     check(after["user-2"] == "mixed.case@example.test", "mixed-case email lowercased")
     check(after["user-1"] == "user@example.test", "lowercase email untouched")
+
+
+async def check_full_round_trip(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
+    print("== head -> 003 -> head", flush=True)
+    check(await version(conn) == HEAD, f"alembic_version is {HEAD}")
+    # A deletion request recorded by the current code, with no purge_due_at.
+    await conn.execute(
+        "INSERT INTO deleted_tenants (id, original_tenant_id, slug, owner_id, deletion_requested_at) "
+        "VALUES ('deleted-2', 'tenant-9', 'example-9', 'user-2', '2026-06-15T12:00:00Z')"
+    )
+    records = await deleted_tenants(conn)
+    users = await emails(conn)
+    entries = {s: await entry_rows(conn, s) for s in registered}
+
+    alembic("downgrade", "003")
+    check(await version(conn) == "003", "alembic_version is 003")
+    await assert_purge_due_at_restored(conn)
+    check(await deleted_tenants(conn) == records, "deletion records intact")
+    check(not await column_exists(conn, "public", "users", "token_version"), "users.token_version dropped")
+    for table in RETIRED_TABLES:
+        check(await table_exists(conn, f"public.{table}"), f"table {table} restored")
+    for schema in registered:
+        check(await column_exists(conn, schema, "entries", "device_id"), f"{schema}.entries.device_id restored")
+    # 007 keeps no original letter case: its downgrade restores schema only.
+    check(await emails(conn) == users, "emails stay lowercased after downgrade (007 is data-irreversible)")
+
+    alembic("upgrade", "head")
+    check(await version(conn) == HEAD, f"alembic_version is {HEAD} again")
+    check(not await column_exists(conn, "public", "deleted_tenants", "purge_due_at"), "purge_due_at dropped")
+    check(await deleted_tenants(conn) == records, "deletion records intact")
+    check(await column_exists(conn, "public", "users", "token_version"), "users.token_version restored")
+    await assert_retired_tables_absent(conn, registered)
+    check(await emails(conn) == users, "emails unchanged by the second upgrade")
+    for schema, rows in entries.items():
+        check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
 
 
 async def main() -> None:
@@ -309,8 +399,10 @@ async def main() -> None:
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
 
+        await check_purge_due_at(conn)
         await check_token_version(conn)
         await check_lowercase_emails(conn)
+        await check_full_round_trip(conn, registered)
     finally:
         await conn.close()
 

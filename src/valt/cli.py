@@ -17,7 +17,7 @@ from rich.table import Table
 from rich.text import Text
 
 from valt import __version__
-from valt.client import Valt, ValtError
+from valt.client import SyncEntry, Valt, ValtError
 from valt.client.config import default_config_path, save_config
 
 console = Console()
@@ -246,7 +246,14 @@ def push(file_path: str, json_output: bool) -> None:
     default=100,
     show_default=True,
     type=click.IntRange(min=1, max=MAX_PULL_LIMIT),
-    help="Maximum number of entries to return.",
+    help="Maximum number of entries to return (with --all, entries per request).",
+)
+@click.option(
+    "--all",
+    "pull_all",
+    is_flag=True,
+    default=False,
+    help="Follow has_more and fetch every page, in order, into one result.",
 )
 @click.option("--out", "out_path", default=None, type=click.Path(), help="Write output to this file instead of stdout.")
 @click.option(
@@ -262,6 +269,7 @@ def pull(
     kind: str | None,
     cursor: int,
     limit: int,
+    pull_all: bool,
     out_path: str | None,
     json_output: bool,
 ) -> None:
@@ -271,21 +279,35 @@ def pull(
     true). The next cursor and has_more go to stderr; use --json-output to
     get them in the JSON instead. Pass the next cursor as --cursor to fetch
     only what changed since.
+
+    Without --all, one request returns at most --limit entries. With --all,
+    pages are fetched until has_more is false and their entries are written
+    in pull order, so a later entry for the same (producer, source_id)
+    supersedes an earlier one. Nothing is written if any page fails.
     """
     producers = [producer] if producer else None
     kinds = [kind] if kind else None
 
+    entries: list[SyncEntry] = []
     try:
         with Valt.from_config() as client:
-            data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+            if pull_all:
+                next_cursor, has_more = cursor, False
+                for page in client.sync.iter_pull(cursor=cursor, producers=producers, kinds=kinds, batch_size=limit):
+                    entries.extend(page.entries)
+                    next_cursor, has_more = page.next_cursor, page.has_more
+            else:
+                data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+                entries = list(data.entries)
+                next_cursor, has_more = data.next_cursor, data.has_more
     except ValtError as exc:
         _handle_error(exc)
         return
 
-    entries_dicts = [e.model_dump(mode="json") for e in data.entries]
+    entries_dicts = [e.model_dump(mode="json") for e in entries]
     payload: Any = entries_dicts
     if json_output:
-        payload = {"entries": entries_dicts, "next_cursor": data.next_cursor, "has_more": data.has_more}
+        payload = {"entries": entries_dicts, "next_cursor": next_cursor, "has_more": has_more}
     output = json.dumps(payload, indent=2, default=str)
 
     if out_path:
@@ -294,13 +316,13 @@ def pull(
         except OSError as exc:
             err_console.print(f"[bold red]Error:[/bold red] Could not write {out_path}: {exc.strerror}")
             sys.exit(1)
-        err_console.print(f"Wrote [bold]{len(data.entries)}[/bold] entries to [bold]{out_path}[/bold]")
+        err_console.print(f"Wrote [bold]{len(entries)}[/bold] entries to [bold]{out_path}[/bold]")
     else:
         click.echo(output)
 
     if not json_output:
         err_console.print(
-            f"[dim]next_cursor: {data.next_cursor} | has_more: {data.has_more}[/dim]",
+            f"[dim]next_cursor: {next_cursor} | has_more: {has_more}[/dim]",
         )
 
 

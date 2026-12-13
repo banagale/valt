@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
+import httpx
 import pytest
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 from fastapi import FastAPI
 
 from valt.cli import cli, err_console
+from valt.client import Valt
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -79,6 +82,7 @@ def test_pull_help() -> None:
     assert "--producer" in result.output
     assert "--cursor" in result.output
     assert "--limit" in result.output
+    assert "--all" in result.output
 
 
 def test_status_help() -> None:
@@ -321,6 +325,104 @@ def test_pull_to_file(tmp_path: Path) -> None:
     assert out_file.exists()
     data = json.loads(out_file.read_text())
     assert len(data) == 1
+
+
+def _paged_pull_transport(total: int, requests: list[httpx.Request]) -> httpx.MockTransport:
+    """Serve ``total`` entries over the pull endpoint, honouring cursor and limit."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        assert req.url.path == "/api/v1/sync/pull"
+        cursor = int(req.url.params["cursor"])
+        limit = int(req.url.params["limit"])
+        seqs = list(range(cursor + 1, min(cursor + limit, total) + 1))
+        entries = [
+            {
+                "id": str(uuid.UUID(int=seq)),
+                "change_seq": seq,
+                "producer": "example",
+                "kind": "note",
+                "source_id": f"pd-{seq}",
+                "content": f"entry {seq}",
+                "metadata": None,
+                "schema_version": 1,
+                "version": 1,
+                "is_deleted": seq == total,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            }
+            for seq in seqs
+        ]
+        next_cursor = seqs[-1] if seqs else cursor
+        return httpx.Response(
+            200, json={"entries": entries, "next_cursor": next_cursor, "has_more": next_cursor < total}
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _invoke_pull(args: list[str], total: int) -> tuple[Result, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+    http = httpx.Client(base_url="https://valt.example.com", transport=_paged_pull_transport(total, requests))
+    with patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)):
+        result = make_runner().invoke(cli, ["pull", *args])
+    return result, requests
+
+
+def test_pull_all_writes_every_page_in_order(tmp_path: Path) -> None:
+    out_file = tmp_path / "entries.json"
+
+    result, requests = _invoke_pull(["--all", "--cursor", "0", "--out", str(out_file)], total=250)
+
+    assert result.exit_code == 0, result.output
+    assert [int(r.url.params["cursor"]) for r in requests] == [0, 100, 200]
+    assert {r.url.params["limit"] for r in requests} == {"100"}
+    data = json.loads(out_file.read_text())
+    assert isinstance(data, list)
+    assert [e["change_seq"] for e in data] == list(range(1, 251))
+    assert data[-1]["is_deleted"] is True
+    assert "Wrote 250 entries" in result.output
+    assert "next_cursor: 250 | has_more: False" in result.output
+
+
+def test_pull_all_json_output_reports_final_cursor() -> None:
+    result, requests = _invoke_pull(["--all", "--limit", "60", "--cursor", "20", "--json"], total=150)
+
+    assert result.exit_code == 0, result.output
+    assert [int(r.url.params["cursor"]) for r in requests] == [20, 80, 140]
+    payload = json.loads(result.output)
+    assert [e["change_seq"] for e in payload["entries"]] == list(range(21, 151))
+    assert payload["next_cursor"] == 150
+    assert payload["has_more"] is False
+
+
+def test_pull_without_all_fetches_one_page() -> None:
+    result, requests = _invoke_pull(["--json"], total=150)
+
+    assert result.exit_code == 0, result.output
+    assert len(requests) == 1
+    payload = json.loads(result.output)
+    assert len(payload["entries"]) == 100
+    assert payload["has_more"] is True
+
+
+def test_pull_all_writes_nothing_when_a_page_fails(tmp_path: Path) -> None:
+    out_file = tmp_path / "entries.json"
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json={"entries": [], "next_cursor": 100, "has_more": True})
+        return httpx.Response(500, json={"detail": "boom"})
+
+    http = httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler))
+    with patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)):
+        result = make_runner().invoke(cli, ["pull", "--all", "--out", str(out_file)])
+
+    assert result.exit_code == 1
+    assert not out_file.exists()
 
 
 # ---------------------------------------------------------------------------

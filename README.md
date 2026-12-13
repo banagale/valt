@@ -26,7 +26,10 @@ To use the SDK from another project, add it as a dependency: `uv add valt`. The 
 
 ## Run a server
 
-The server runs from a source checkout, with Docker Compose or directly (see [Development](#development)). The PyPI package is the client; it does not include the database migrations, so it cannot run a server on its own.
+The server runs from a source checkout (`git clone`), with Docker Compose or directly (see [Development](#development)). Neither PyPI distribution is a supported way to deploy it:
+
+- The **wheel**, which `uv tool install valt` and `uv add valt` install, contains the client SDK, the CLI and the server's Python package (code, templates and static assets). It does not contain the Alembic migrations, so it cannot create or upgrade a database.
+- The **sdist** contains the source tree, the Alembic migrations and `alembic.ini`, but not `docker-compose.yml`, the `Dockerfile`, the entrypoint or the example `.env` files.
 
 ```bash
 git clone https://github.com/banagale/valt && cd valt
@@ -86,15 +89,17 @@ valt push --file entries.jsonl
 ### valt pull
 
 ```
-valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
+valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--all] [--out PATH] [--json-output]
 ```
 
-Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (1–1000, default 100). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (1–1000, default 100). `--all` follows `has_more` through every page, `--limit` entries per request, and prints all entries as one array in pull order; a later entry for the same `(producer, source_id)` supersedes an earlier one. If any page fails, it exits `1` and writes nothing. Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
 
 The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
 ```bash
 valt pull --producer example --cursor 0 --limit 500 --out entries.json
+# Full resync: every entry, across as many pages as it takes
+valt pull --all --cursor 0 --out entries.json
 # Incremental: fetch only what changed since the cursor a previous pull returned
 valt pull --producer example --cursor 42 --json > changes.json   # read .next_cursor for the next run
 ```
@@ -190,11 +195,9 @@ uv run ruff check .     # Lint
 uv run mypy src/valt/   # Type check
 ```
 
-To run the server outside Docker, point `DATABASE_URL` at a PostgreSQL you control, then:
+To run the server outside Docker, copy `.env.source.example` to `.env` (not `.env.example`, which holds Compose-only keys the server refuses), set `DATABASE_URL` to a PostgreSQL you control and `API_SECRET_KEY` (`openssl rand -hex 32`), then from the same directory:
 
 ```bash
-export DATABASE_URL=postgresql+asyncpg://valt:PASSWORD@localhost:5432/valt
-export API_SECRET_KEY=$(openssl rand -hex 32)
 uv run alembic upgrade head
 uv run uvicorn valt.server.main:app --reload --port 8443 --no-proxy-headers
 ```
