@@ -6,7 +6,7 @@ RUN groupadd --system valt \
 ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.11.0 /uv /usr/local/bin/uv
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE.md ./
 RUN uv sync --locked --no-dev --extra server --no-install-project
 COPY src/ src/
 COPY alembic/ alembic/

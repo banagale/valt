@@ -2,7 +2,7 @@
 
 This guide covers deploying Valt in production. Valt runs as two Docker containers: the API server and PostgreSQL.
 
-The server is supported from a source checkout, either with Docker Compose (this guide) or run directly from the checkout (see the README's Development section). The `valt` package on PyPI carries the client SDK and CLI; its `server` extra installs the server's dependencies, but the wheel does not include the Alembic migrations, so an installed wheel cannot set up or upgrade a database.
+The server is supported from a source checkout, either with Docker Compose (this guide) or run directly from the checkout (see the README's Development section). The PyPI wheel carries the client SDK, the CLI and the server's Python package, and its `server` extra installs the server's dependencies, but it does not include the Alembic migrations, so an installed wheel cannot set up or upgrade a database. The sdist includes the migrations but not the Compose files, `Dockerfile` or example `.env` files. Deploy from a git checkout.
 
 ---
 

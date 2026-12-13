@@ -26,7 +26,10 @@ To use the SDK from another project, add it as a dependency: `uv add valt`. The 
 
 ## Run a server
 
-The server runs from a source checkout, with Docker Compose or directly (see [Development](#development)). The PyPI package is the client; it does not include the database migrations, so it cannot run a server on its own.
+The server runs from a source checkout (`git clone`), with Docker Compose or directly (see [Development](#development)). Neither PyPI distribution is a supported way to deploy it:
+
+- The **wheel**, which `uv tool install valt` and `uv add valt` install, contains the client SDK, the CLI and the server's Python package (code, templates and static assets). It does not contain the Alembic migrations, so it cannot create or upgrade a database.
+- The **sdist** contains the source tree, the Alembic migrations and `alembic.ini`, but not `docker-compose.yml`, the `Dockerfile`, the entrypoint or the example `.env` files.
 
 ```bash
 git clone https://github.com/banagale/valt && cd valt
