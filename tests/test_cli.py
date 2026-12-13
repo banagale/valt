@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
+import pytest
 from click.testing import CliRunner
 
-from valt.cli import cli
+from valt.cli import cli, err_console
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -130,10 +131,58 @@ def test_init_success(tmp_path: Path) -> None:
         result = runner.invoke(cli, ["init"], input="https://valt.example.com\nvlt_test_key\n")
 
     assert result.exit_code == 0, result.output
+    assert "vlt_test_key" not in result.output
     mock_save.assert_called_once()
     saved = mock_save.call_args[0][0]
     assert saved["server_url"] == "https://valt.example.com"
     assert saved["api_key"] == "vlt_test_key"
+
+
+@pytest.mark.parametrize(
+    ("server_url", "warns"),
+    [
+        ("http://valt.example.com:8443", True),
+        ("http://192.0.2.1:8443", True),
+        ("http://127.0.0.1:8443", False),
+        ("http://localhost:8443", False),
+        ("http://localhost.localdomain:8443", False),
+        ("http://[::1]:8443", False),
+        ("https://valt.example.com", False),
+    ],
+)
+def test_init_plain_http_warning(server_url: str, warns: bool) -> None:
+    api_key = "vlt_test_key"
+    warning = (
+        "Warning: this server URL uses plain http, so the API key and synced "
+        "data travel unencrypted. Use https for any server not on this machine."
+    )
+    events = MagicMock()
+    with (
+        patch("valt.cli.save_config") as mock_save,
+        patch("valt.cli.Valt") as mock_valt,
+        patch.object(err_console, "print", wraps=err_console.print) as mock_stderr,
+    ):
+        events.attach_mock(mock_stderr, "stderr")
+        events.attach_mock(mock_valt, "client")
+        client = mock_valt.return_value.__enter__.return_value
+        client.health.return_value.version = "0.1.0"
+
+        result = make_runner().invoke(cli, ["init", "--server", server_url, "--key", api_key])
+
+    assert result.exit_code == 0, result.output
+    assert api_key not in result.output
+    assert warning not in " ".join(result.stdout.split())
+    if warns:
+        assert " ".join(result.stderr.split()) == warning
+        assert events.mock_calls[:2] == [
+            call.stderr(f"[yellow]{warning}[/yellow]"),
+            call.client(api_key=api_key, base_url=server_url),
+        ]
+    else:
+        assert result.stderr == ""
+    client.health.assert_called_once_with()
+    client.sync.status.assert_called_once_with()
+    mock_save.assert_called_once_with({"server_url": server_url, "api_key": api_key})
 
 
 # ---------------------------------------------------------------------------

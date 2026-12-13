@@ -394,6 +394,8 @@ configuration:
 valt init --server http://valt.example.lan:8443
 ```
 
+For HTTP URLs with a non-loopback host, `valt init` warns before sending the API key.
+
 ### LAN TLS decision
 
 `valt.example.lan` remains HTTP-only for v1.

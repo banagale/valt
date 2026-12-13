@@ -57,6 +57,7 @@ valt init [--server URL] [--key KEY]
 ```
 
 Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. Prompts for any value not given as a flag; the key prompt hides input.
+For HTTP URLs with a non-loopback host, `valt init` warns before sending the API key.
 
 ```bash
 valt init --server https://valt.example.com --key vlt_...
