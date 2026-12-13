@@ -22,10 +22,9 @@ from valt.server.middleware.jwt_auth import (
     create_access_token,
     resolve_session,
 )
-from valt.server.models import ApiKey, Tenant, User
-from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
-from valt.server.services.passwords import hash_password, password_problem, verify_password
-from valt.server.services.tenant import create_tenant
+from valt.server.models import ApiKey, Tenant
+from valt.server.routers.auth import _set_session_cookie, require_same_origin
+from valt.server.services import identity
 from valt.server.services.tenant_schema import validate_schema_name
 
 logger = logging.getLogger(__name__)
@@ -91,11 +90,10 @@ async def login_submit(
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle login form submission."""
-    result = await db.execute(select(User).where(User.email == email))
-    user = result.scalar_one_or_none()
+    user = await identity.authenticate(db, email, password)
 
-    if user is None or not verify_password(password, user.hashed_password):
-        logger.info("Failed login attempt for email=%s", email)
+    if user is None:
+        logger.info("Failed dashboard login attempt")
         settings = get_settings()
         return templates.TemplateResponse(
             request,
@@ -119,8 +117,7 @@ async def login_submit(
             status_code=403,
         )
 
-    result = await db.execute(select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True)))
-    tenant = result.scalar_one_or_none()
+    tenant = await identity.active_tenant(db, user)
     if tenant is None:
         settings = get_settings()
         return templates.TemplateResponse(
@@ -180,28 +177,15 @@ async def register_submit(
             status_code=400,
         )
 
-    problem = password_problem(password)
-    if problem is not None:
-        return _error(problem)
-
     if password != confirm_password:
         return _error("Passwords do not match.")
 
-    result = await db.execute(select(User).where(User.email == email))
-    if result.scalar_one_or_none() is not None:
+    try:
+        user, tenant = await identity.register_user(db, email, password)
+    except identity.EmailAlreadyRegistered:
         return _error("Email is already registered.")
-
-    hashed = hash_password(password)
-    user = User(email=email, hashed_password=hashed, token_version=0)
-    db.add(user)
-    await db.flush()
-
-    slug = _slugify(email.split("@")[0])
-    slug = f"{slug}-{secrets.token_hex(4)}"
-    tenant = await create_tenant(db, user_id=user.id, name=email.split("@")[0], slug=slug)
-    await db.commit()
-
-    logger.info("Dashboard registration: user=%s tenant=%s", user.id, tenant.id)
+    except identity.InvalidRegistration as exc:
+        return _error(str(exc))
 
     token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)

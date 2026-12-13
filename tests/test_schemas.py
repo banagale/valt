@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from valt.server.config import Settings
-from valt.server.schemas import RegisterRequest, SyncEntryIn, SyncPushRequest
+from valt.server.schemas import LoginRequest, RegisterRequest, SyncEntryIn, SyncPushRequest
 
 # ---------------------------------------------------------------------------
 # SyncEntryIn validation
@@ -191,10 +191,12 @@ def test_register_request_accepts_valid_inputs() -> None:
     assert req.password == "securepassword"
 
 
-def test_register_request_email_domain_is_normalized() -> None:
-    """RegisterRequest normalizes the email domain to lowercase (EmailStr behaviour).
-
-    Note: EmailStr lowercases the domain portion but preserves the local part case.
-    """
+def test_register_request_email_is_lowercased() -> None:
+    """RegisterRequest lowercases the whole address, local part included."""
     req = RegisterRequest(email="Alice@Example.COM", password="securepassword")
-    assert req.email.endswith("@example.com")
+    assert req.email == "alice@example.com"
+
+
+def test_login_request_email_is_lowercased() -> None:
+    req = LoginRequest(email="Alice@Example.COM", password="x")
+    assert req.email == "alice@example.com"

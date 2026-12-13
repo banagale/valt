@@ -11,18 +11,22 @@ from valt.server.services.passwords import validate_new_password
 # A password being set (register, change): 8 to 72 UTF-8 bytes.
 NewPassword = Annotated[str, AfterValidator(validate_new_password)]
 
+# An account email (register, login, change): a valid address, stored and
+# matched with the whole address lowercased.
+Email = Annotated[EmailStr, AfterValidator(str.lower)]
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
 
 
 class RegisterRequest(BaseModel):
-    email: EmailStr
+    email: Email
     password: NewPassword
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    email: Email
     password: str
 
 
