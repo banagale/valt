@@ -306,13 +306,52 @@ async def test_push_rejects_duplicate_producer_source_id_pairs(
 # ---------------------------------------------------------------------------
 
 
+def _build_pull_recording_app(calls: list[tuple[str, dict]]) -> FastAPI:
+    """Return a test app whose mock DB records each statement and its parameters and finds no entries."""
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    async def mock_execute(query, params=None, *args, **kwargs):
+        calls.append((str(query), dict(params or {})))
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = "tenant_test"
+        result.mappings.return_value.all.return_value = []
+        return result
+
+    session = AsyncMock()
+    session.execute = mock_execute
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    async def mock_get_db():
+        yield session
+
+    app = create_test_app()
+    app.dependency_overrides[get_api_key_auth] = mock_auth
+    app.dependency_overrides[get_db] = mock_get_db
+    return app
+
+
+async def _pull_with_recording(query: str) -> tuple[int, dict, dict]:
+    """Pull through the recording app; return status, body and the entries query parameters."""
+    calls: list[tuple[str, dict]] = []
+    app = _build_pull_recording_app(calls)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        response = await ac.get(f"/api/v1/sync/pull{query}")
+    entry_params = [params for sql, params in calls if "ORDER BY change_seq" in sql]
+    return response.status_code, response.json(), entry_params[0] if entry_params else {}
+
+
 @pytest.mark.asyncio
-async def test_pull_default_cursor_is_zero(client: AsyncClient) -> None:
-    """GET /api/v1/sync/pull without cursor param uses cursor=0 (no auth = 401)."""
-    # Without auth the request is rejected at the dependency level, but we can
-    # verify the 401 is about auth, not a cursor validation error.
-    response = await client.get("/api/v1/sync/pull")
-    assert response.status_code == 401
+async def test_pull_default_cursor_is_zero() -> None:
+    """GET /api/v1/sync/pull without cursor reads from change_seq 0 with the default limit."""
+    status_code, body, params = await _pull_with_recording("")
+    assert status_code == 200
+    assert body == {"entries": [], "next_cursor": 0, "has_more": False}
+    # One extra row is fetched to decide has_more.
+    assert params == {"cursor": 0, "limit": 101}
 
 
 @pytest.mark.asyncio
@@ -337,19 +376,21 @@ async def test_pull_rejects_limit_zero(sync_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_pull_accepts_limit_at_max(sync_client: AsyncClient) -> None:
-    """GET /api/v1/sync/pull with limit=1000 passes validation (may fail at DB level)."""
-    # The request should pass parameter validation; DB error is acceptable here.
-    response = await sync_client.get("/api/v1/sync/pull?limit=1000&cursor=0")
-    # 422 would mean query param validation failed; 401/500/200 are all acceptable here
-    assert response.status_code != 422
+async def test_pull_accepts_limit_at_max() -> None:
+    """GET /api/v1/sync/pull with limit=1000 queries for up to 1000 entries plus one."""
+    status_code, body, params = await _pull_with_recording("?limit=1000&cursor=0")
+    assert status_code == 200
+    assert body == {"entries": [], "next_cursor": 0, "has_more": False}
+    assert params == {"cursor": 0, "limit": 1001}
 
 
 @pytest.mark.asyncio
-async def test_pull_accepts_cursor_zero(sync_client: AsyncClient) -> None:
-    """GET /api/v1/sync/pull with cursor=0 passes validation."""
-    response = await sync_client.get("/api/v1/sync/pull?cursor=0")
-    assert response.status_code != 422
+async def test_pull_empty_page_keeps_cursor() -> None:
+    """GET /api/v1/sync/pull with no newer entries returns the request cursor as next_cursor."""
+    status_code, body, params = await _pull_with_recording("?cursor=42")
+    assert status_code == 200
+    assert body == {"entries": [], "next_cursor": 42, "has_more": False}
+    assert params == {"cursor": 42, "limit": 101}
 
 
 # ---------------------------------------------------------------------------
