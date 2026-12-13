@@ -358,13 +358,20 @@ GET /api/v1/sync/pull?cursor=0&producers=example&kinds=task&limit=100
 }
 ```
 
-Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. If no entries are returned, `next_cursor` equals the cursor you sent. The cursor is account-wide, so it has gaps when you filter; always continue from the returned `next_cursor`.
+Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. On a successful empty page, `next_cursor` equals the cursor you sent. The cursor is account-wide, so it has gaps when you filter; always continue from the returned `next_cursor`.
+
+A cursor above the account's highest stored `change_seq` returns `409` with
+`{"error": "stale_cursor", "detail": "Cursor is ahead of the server"}`. The
+check covers the entire account, regardless of filters. After restoring a
+backup, follow the [client reset procedure](deployment.md#restore) even if
+the server accepts the old cursor.
 
 Tombstones (`is_deleted: true`) are included so your client can observe deletes. The server does not purge tombstones, so a client that has been offline for a long time can still resume from its saved cursor.
 
 **Status codes**
 - `200` OK
 - `401` Missing, malformed or revoked API key
+- `409` `stale_cursor`: the cursor is ahead of the account's highest stored change sequence
 - `422` `cursor` below 0 or `limit` outside 1-1000
 - `429` [Rate limit](#rate-limits) exceeded
 

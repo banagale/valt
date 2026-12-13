@@ -306,7 +306,7 @@ async def test_push_rejects_duplicate_producer_source_id_pairs(
 # ---------------------------------------------------------------------------
 
 
-def _build_pull_recording_app(calls: list[tuple[str, dict]]) -> FastAPI:
+def _build_pull_recording_app(calls: list[tuple[str, dict]], highest_seq: int) -> FastAPI:
     """Return a test app whose mock DB records each statement and its parameters and finds no entries."""
     from tests.conftest import create_test_app
     from valt.server.database import get_db
@@ -315,6 +315,7 @@ def _build_pull_recording_app(calls: list[tuple[str, dict]]) -> FastAPI:
     async def mock_execute(query, params=None, *args, **kwargs):
         calls.append((str(query), dict(params or {})))
         result = MagicMock()
+        result.scalar_one.return_value = highest_seq
         result.scalar_one_or_none.return_value = "tenant_test"
         result.mappings.return_value.all.return_value = []
         return result
@@ -334,10 +335,10 @@ def _build_pull_recording_app(calls: list[tuple[str, dict]]) -> FastAPI:
     return app
 
 
-async def _pull_with_recording(query: str) -> tuple[int, dict, dict]:
+async def _pull_with_recording(query: str, highest_seq: int = 42) -> tuple[int, dict, dict]:
     """Pull through the recording app; return status, body and the entries query parameters."""
     calls: list[tuple[str, dict]] = []
-    app = _build_pull_recording_app(calls)
+    app = _build_pull_recording_app(calls, highest_seq)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
         response = await ac.get(f"/api/v1/sync/pull{query}")
     entry_params = [params for sql, params in calls if "ORDER BY change_seq" in sql]
@@ -391,6 +392,15 @@ async def test_pull_empty_page_keeps_cursor() -> None:
     assert status_code == 200
     assert body == {"entries": [], "next_cursor": 42, "has_more": False}
     assert params == {"cursor": 42, "limit": 101}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cursor", "highest_seq"), [(43, 42), (1, 0), (2**63, 42)])
+async def test_pull_rejects_cursor_ahead_of_tenant(cursor: int, highest_seq: int) -> None:
+    status_code, body, params = await _pull_with_recording(f"?cursor={cursor}&kinds=note", highest_seq)
+    assert status_code == 409
+    assert body == {"error": "stale_cursor", "detail": "Cursor is ahead of the server"}
+    assert params == {}
 
 
 # ---------------------------------------------------------------------------

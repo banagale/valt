@@ -403,8 +403,6 @@ async def test_pull_paginates_with_cursor(served, account) -> None:
     # Pulling at the end returns nothing and keeps the cursor.
     end = await _pull(client, account, cursor=cursor)
     assert end == {"entries": [], "next_cursor": cursor, "has_more": False}
-    beyond = await _pull(client, account, cursor=cursor + 1000)
-    assert beyond == {"entries": [], "next_cursor": cursor + 1000, "has_more": False}
 
     # Later changes arrive after the cursor in change order.
     assert await _push(client, account, _entry("pd-7", "edited"), _entry("pd-3", "", is_deleted=True)) == _counts(
@@ -417,6 +415,31 @@ async def test_pull_paginates_with_cursor(served, account) -> None:
     ]
     assert later["has_more"] is False
     assert later["next_cursor"] > cursor
+
+
+async def test_pull_detects_rewound_cursor_and_resyncs(served, account) -> None:
+    client, sessions = served
+    await _push(client, account, _entry("pd-1"), _entry("pd-2", "", is_deleted=True))
+    before = await _pull(client, account)
+    await _push(client, account, _entry("pd-3"))
+    saved_cursor = (await _pull(client, account))["next_cursor"]
+    assert saved_cursor > before["next_cursor"]
+
+    # Recreate the rows and sequence state of the earlier backup.
+    async with sessions() as db:
+        await db.execute(text(f"DELETE FROM {account.schema}.entries WHERE source_id = 'pd-3'"))
+        await db.execute(text(f"ALTER SEQUENCE {account.schema}.change_seq RESTART WITH {before['next_cursor'] + 1}"))
+        await db.commit()
+
+    for filters in ({}, {"producers": "example", "kinds": "note"}):
+        response = await client.get(PULL, params={"cursor": saved_cursor, **filters}, headers=account.headers)
+        assert response.status_code == 409, response.text
+        assert response.json()["error"] == "stale_cursor"
+        assert await _pull(client, account, cursor=0, **filters) == before
+
+    # A filter with no matches still accepts a cursor within the tenant's range.
+    filtered = await _pull(client, account, cursor=before["next_cursor"], producers="missing")
+    assert filtered == {"entries": [], "next_cursor": before["next_cursor"], "has_more": False}
 
 
 async def test_pull_filters_by_producer_and_kind(served, account) -> None:

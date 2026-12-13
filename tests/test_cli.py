@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -11,9 +12,11 @@ import httpx
 import pytest
 from click.testing import CliRunner, Result
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 
 from valt.cli import cli, err_console
 from valt.client import Valt
+from valt.server.middleware.rate_limit import RateLimitMiddleware
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -423,6 +426,109 @@ def test_pull_all_writes_nothing_when_a_page_fails(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert not out_file.exists()
+
+
+def test_pull_all_retries_current_page_at_server_rate_limit() -> None:
+    pages: list[httpx.Request] = []
+    paged = _paged_pull_transport(125, pages)
+    app = FastAPI()
+    app.add_middleware(RateLimitMiddleware)
+    attempts: list[tuple[int, int, str | None]] = []
+    now = 100.0
+
+    def advance(seconds: int) -> None:
+        nonlocal now
+        now += seconds
+
+    @app.get("/api/v1/sync/pull")
+    async def pull_page(cursor: int, limit: int, producers: str, kinds: str) -> JSONResponse:
+        req = httpx.Request(
+            "GET",
+            "https://valt.example.com/api/v1/sync/pull",
+            params={"cursor": cursor, "limit": limit, "producers": producers, "kinds": kinds},
+        )
+        assert (producers, kinds) == ("example", "note")
+        return JSONResponse(paged.handle_request(req).json())
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        async def fetch() -> httpx.Response:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as ac:
+                return await ac.get(req.url)
+
+        response = asyncio.run(fetch())
+        attempts.append((int(req.url.params["cursor"]), response.status_code, response.headers.get("retry-after")))
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)),
+        patch("valt.server.middleware.rate_limit.time") as clock,
+        patch("valt.cli.sleep", side_effect=advance) as sleep,
+    ):
+        clock.monotonic.side_effect = lambda: now
+        result = make_runner().invoke(
+            cli, ["pull", "--all", "--limit", "1", "--producer", "example", "--kind", "note", "--json"]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert attempts[:120] == [(cursor, 200, None) for cursor in range(120)]
+    assert attempts[120:] == [
+        (120, 429, "1"),
+        (120, 200, None),
+        (121, 200, None),
+        (122, 429, "1"),
+        (122, 200, None),
+        (123, 200, None),
+        (124, 429, "1"),
+        (124, 200, None),
+    ]
+    assert sleep.call_args_list == [call(1)] * 3
+    assert [entry["change_seq"] for entry in json.loads(result.stdout)["entries"]] == list(range(1, 126))
+
+
+@pytest.mark.parametrize(
+    ("args", "retry_after", "waits"),
+    [(["--all"], "30", [call(30)] * 5), (["--all"], "31", []), (["--all"], "invalid", []), ([], "1", [])],
+)
+def test_pull_rate_limit_retry_is_bounded(args: list[str], retry_after: str, waits: list) -> None:
+    requests = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req.url.params["cursor"])
+        return httpx.Response(429, json={"detail": "Rate limit exceeded"}, headers={"Retry-After": retry_after})
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)),
+        patch("valt.cli.sleep") as sleep,
+    ):
+        result = make_runner().invoke(cli, ["pull", "--cursor", "42", *args])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert requests == ["42"] * (len(waits) + 1)
+    assert sleep.call_args_list == waits
+
+
+def test_pull_stale_cursor_prints_resync_command() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            409,
+            json={"error": "stale_cursor", "detail": "Cursor is ahead of the server"},
+            headers={"X-Request-ID": "example-request"},
+        )
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)),
+    ):
+        result = make_runner().invoke(cli, ["pull", "--all", "--cursor", "42"])
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "cursor is ahead of the server (restored from backup?);" in result.stderr
+    assert "resync with valt pull --all --cursor 0" in " ".join(result.stderr.split())
+    assert "request_id: example-request" in result.stderr
 
 
 # ---------------------------------------------------------------------------

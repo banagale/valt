@@ -111,6 +111,11 @@ Push bodies are uncompressed JSON. **Not implemented:** gzip request bodies.
 
 **Pull.** Incremental latest-state sync returns the current row for each matching `(producer, source_id)` whose `change_seq` exceeds the cursor, in ascending sequence order. Multiple edits before a pull coalesce into the latest state. A tombstone is visible while it is the current row and matches the filters. If an entry is deleted and resurrected between pulls, the next pull can return only the resurrected row. Filters use the row's current kind, so a kind change appears under the new kind and emits no removal under the old kind.
 
+A pull cursor ahead of the tenant's highest stored `change_seq` returns `409`
+with `stale_cursor`, regardless of filters. A database restore requires a full
+client reset even if the old cursor is still within range. See the
+[restore procedure](deployment.md#restore).
+
 **Cursors.** Each page contains up to 1,000 rows, plus `next_cursor` and `has_more`. An empty page returns the caller's cursor unchanged. The caller keeps a separate cursor for each tenant and distinct producer/kind filter set and advances it only after applying the page. Start at zero when adding or broadening a filter so older rows in the new scope are included. Seed a cursor from status only when local state already covers that scope and no other writer can commit between the initial push and the status read.
 
 **Ordering and conflict resolution.** The tenant lock makes sequence visibility follow transaction commit order. Concurrent pushes may acquire the lock in a different order from request arrival. The last committed write determines an entry's state, independently of client timestamps. Valt applies writes without merging or detecting conflicts.

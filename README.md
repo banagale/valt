@@ -96,6 +96,8 @@ Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON a
 
 The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
+With `--all`, a rate-limited page is retried up to five times when the server supplies a `Retry-After` of 1–30 seconds. If the cursor is ahead of the server, the CLI reports an error and points to `valt pull --all --cursor 0`. After a backup restore, follow the client reset steps in the [restore procedure](docs/deployment.md#restore).
+
 ```bash
 valt pull --producer example --cursor 0 --limit 500 --out entries.json
 # Full resync: every entry, across as many pages as it takes
