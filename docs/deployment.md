@@ -186,6 +186,53 @@ gpg --decrypt --batch --passphrase-file /path/to/backup-passphrase BACKUP.sql.gz
 
 ---
 
+## Account deletion and maintenance
+
+An account deletion request disables the user, every tenant they own, and all
+associated API keys immediately. The account email stays reserved during the
+grace period. Run maintenance from the deployed checkout with the database
+configuration used by the API. The server does not schedule these commands.
+
+```bash
+docker compose exec -T api python -m valt.server.maintenance purge-deleted --dry-run
+docker compose exec -T api python -m valt.server.maintenance purge-deleted
+docker compose exec -T api python -m valt.server.maintenance prune-idempotency --dry-run
+docker compose exec -T api python -m valt.server.maintenance prune-idempotency
+```
+
+Both commands default to `--older-than 30d`. Supply a positive whole number of
+days with a `d` suffix, such as `--older-than 60d`. Dry runs report eligible
+records without changing data. If you run Valt from source, use
+`uv run --extra server python -m valt.server.maintenance` with the same
+subcommands and options.
+
+- **`purge-deleted`** permanently removes schemas and associated database rows
+  for deactivated tenants whose requests are at least as old as the grace period.
+  It removes the account after its last tenant is purged. Records inside the
+  grace period are reported without failing the run. Active accounts or tenants,
+  missing tenant rows, inconsistent ownership, and invalid tenant schema names
+  are reported for operator review. This includes legacy requests for accounts
+  that stayed active. A failed tenant purge rolls back and can be retried.
+- **`prune-idempotency`** removes sync push replay records strictly older than the
+  retention period. Once a record is pruned, reusing its key no longer replays
+  the original response or conflicts with a different request body.
+
+Both commands return `0` on success, including when there is nothing to do.
+Exit `1` means a database error or a purge skipped for safety. Exit `2` means
+the command arguments were invalid. Review the reported counts and skip reasons
+when scheduling maintenance. For example, run the commands nightly from host
+cron with paths adjusted for your checkout and Docker binary.
+
+```cron
+0 3 * * * cd /path/to/valt && /usr/bin/docker compose exec -T api python -m valt.server.maintenance purge-deleted
+15 3 * * * cd /path/to/valt && /usr/bin/docker compose exec -T api python -m valt.server.maintenance prune-idempotency
+```
+
+Existing backups retain purged data until those backups expire under your
+backup retention policy.
+
+---
+
 ## Migrations
 
 Migrations run automatically when the container starts. To run them manually:
