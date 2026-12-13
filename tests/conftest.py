@@ -58,68 +58,19 @@ def _reset_settings_cache_around_each_test() -> None:
 
 
 def create_test_app() -> FastAPI:
-    """Create a FastAPI app configured for tests.
+    """Build the production FastAPI app for tests, with the rate limiter off.
 
-    Identical to create_app() but with the rate-limit middleware replaced by a
-    no-op pass-through so individual tests are not throttled.
+    Every test client shares one address, so the per-IP buckets would drain
+    across tests and return spurious 429s. The limiter is removed from this
+    app only; tests/test_rate_limit.py and tests/test_security_headers.py
+    cover it. Wrap the result in build_asgi_app() to get the served stack.
     """
-    from fastapi import Request
-    from fastapi.middleware.cors import CORSMiddleware
-    from starlette.responses import Response
-
-    import valt
-    from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
-    from valt.server.middleware.request_id import RequestIDMiddleware
-    from valt.server.routers import account, auth, dashboard, health, search, sync
+    from valt.server.main import create_app
+    from valt.server.middleware.rate_limit import RateLimitMiddleware
 
     _configure_test_env()
-    settings = get_settings()
-
-    app = FastAPI(
-        title="Valt (test)",
-        version=valt.__version__,
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
-    )
-
-    app.add_middleware(PushBodyLimitMiddleware, max_bytes=settings.SYNC_MAX_REQUEST_BYTES)
-    origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=origins,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    # No rate-limit middleware in tests. The middleware is covered separately.
-    app.add_middleware(RequestIDMiddleware)
-
-    @app.middleware("http")
-    async def add_security_headers(request: Request, call_next) -> Response:
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
-
-    app.include_router(health.router)
-    app.include_router(auth.router)
-    app.include_router(account.router)
-    app.include_router(sync.router)
-    app.include_router(search.router)
-    app.include_router(dashboard.router)
-
-    # Mount static so the dashboard's `<link rel="stylesheet" href="/static/...">`
-    # references don't 404 in tests. Templates pull this URL but tests don't
-    # follow it; FastAPI just needs the route registered.
-    from pathlib import Path
-
-    from fastapi.staticfiles import StaticFiles
-
-    static_dir = Path(__file__).resolve().parent.parent / "src" / "valt" / "server" / "static"
-    if static_dir.is_dir():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
-
+    app = create_app()
+    app.user_middleware = [m for m in app.user_middleware if m.cls is not RateLimitMiddleware]
     return app
 
 
@@ -150,9 +101,11 @@ def app() -> FastAPI:
 
 @pytest.fixture
 async def client(app: FastAPI) -> AsyncClient:
-    """Return an httpx AsyncClient bound to the test app."""
+    """Return an httpx AsyncClient bound to the served (wrapped) test app."""
+    from valt.server.main import build_asgi_app
+
     async with AsyncClient(
-        transport=ASGITransport(app=app),
+        transport=ASGITransport(app=build_asgi_app(app)),
         base_url="http://testserver",
     ) as ac:
         yield ac

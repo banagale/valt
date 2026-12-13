@@ -49,6 +49,9 @@ curl http://localhost:8443/api/v1/health
 # {"status":"ok","version":"0.1.0"}
 ```
 
+Open `http://localhost:8443/` in a browser: it redirects to the dashboard login
+at `/cloud/login`.
+
 ---
 
 ## Production Setup
@@ -138,6 +141,103 @@ server {
 
 Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 
+### 4. Proxy trust (`TRUSTED_PROXY_IPS`)
+
+By default Valt trusts no forwarding headers. It uses the TCP peer's address
+for rate limiting and the scheme of the connection it actually received
+(plain `http`) for the dashboard's same-origin check and for HSTS. That is
+always safe, and it is what you get with `TRUSTED_PROXY_IPS` empty.
+
+**Header contract.** When the TCP peer is listed in `TRUSTED_PROXY_IPS`, Valt
+honours exactly two headers from it:
+
+| Header | Effect |
+|---|---|
+| `X-Forwarded-Proto` | Request scheme (`http` or `https`). With `https`, the same-origin check accepts the public `https://` origin without an `ALLOWED_ORIGINS` entry, and responses carry `Strict-Transport-Security`. |
+| `X-Forwarded-For` | Client address used for rate limiting: the rightmost address that is not itself a trusted proxy. |
+
+`X-Forwarded-Host`, `Forwarded` and `X-Real-IP` are ignored. The proxy must pass
+the original `Host` header through (Caddy does by default; nginx needs
+`proxy_set_header Host $host;` as above). The same headers from any other peer
+are ignored.
+
+`TRUSTED_PROXY_IPS` is a comma-separated list of IP addresses or CIDR networks,
+for example `10.0.0.2` or `10.0.0.0/24`. A `*` or a malformed entry (including
+a network with host bits set, such as `10.0.0.2/24`) stops the server at
+startup with a message naming the setting. Valt starts uvicorn with
+`--no-proxy-headers`, so this setting is the only place forwarding trust is
+decided; uvicorn's `FORWARDED_ALLOW_IPS` has no effect.
+
+**Peer check.** Trusting a peer only helps if the proxy is the only client that
+can connect from that address. Inside Docker, connections to a published port
+often arrive from the Docker network's gateway address whatever their real
+origin, so the proxy and a LAN client can look identical. Before setting the
+value, compare the peers Valt sees. The uvicorn access log prints the TCP peer
+of every request:
+
+```bash
+# 1. A request through the proxy
+curl -fsS https://valt.yourdomain.com/api/v1/health
+# 2. A request that bypasses the proxy, from another machine if HOST_BIND
+#    allows it, otherwise from the host itself
+curl -fsS http://valt.example.lan:8443/api/v1/health
+# 3. Compare the client addresses on the two access-log lines
+docker compose logs --tail 5 api
+#   INFO:  10.0.0.2:51234 - "GET /api/v1/health HTTP/1.1" 200 OK
+```
+
+- If the proxy's requests arrive from an address no other client uses, set
+  `TRUSTED_PROXY_IPS` to that address (or its network, if it changes when the
+  Docker network is recreated).
+- If the addresses are the same, leave `TRUSTED_PROXY_IPS` empty and list the
+  public `https://` origin in `ALLOWED_ORIGINS` instead. Dashboard login and
+  API-key clients work as before; the only loss is the HSTS header, and the
+  proxy already holds the only TLS endpoint.
+
+Apply a change with `docker compose up -d --no-deps api`, then repeat the
+request through the proxy and check that the access log now shows the real
+client address and that `curl -sI https://valt.yourdomain.com/api/v1/health`
+includes `strict-transport-security`.
+
+---
+
+## Container and Response Security
+
+**Container user.** The API image runs as an unprivileged system user and
+group named `valt`, not root. The application code and its virtualenv are
+owned by root and read-only to that user, and the server writes nothing to
+disk: all state is in PostgreSQL. The compose file also sets
+`no-new-privileges`. Check it with:
+
+```bash
+docker compose exec api id -u    # non-zero
+```
+
+Migrations run as the same user in the entrypoint before the server starts;
+they need only `DATABASE_URL`.
+
+**Response headers.** Every response, including errors, redirects and static
+files, carries:
+
+| Header | Value |
+|---|---|
+| `Content-Security-Policy` | `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `Strict-Transport-Security` | `max-age=31536000`, only when the request scheme is `https` (direct TLS, or `X-Forwarded-Proto: https` from a trusted proxy) |
+
+The dashboard serves Bootstrap and htmx from `/static/vendor/` and has no
+inline scripts, so it loads with no third-party network access. The API docs
+pages (`/docs`, `/redoc`, only with `ENABLE_DOCS=true`) load Swagger UI and
+ReDoc from jsDelivr and get their own, wider policy for that.
+
+Responses that contain a newly created API key (dashboard key creation and
+`POST /api/v1/auth/api-keys`) also carry `Cache-Control: no-store`.
+
+If a proxy in front adds its own security headers, the browser applies both
+sets; do not add a looser `Content-Security-Policy` there.
+
 ---
 
 ## Environment Variables Reference
@@ -149,6 +249,7 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 | `REGISTRATION_ENABLED` | No | `false` | Sign-up is open until the first account exists, then closed; `true` keeps it open |
 | `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
 | `ALLOWED_ORIGINS` | No | | Browser origins trusted for CORS and the dashboard's CSRF check (comma-separated). Behind an HTTPS proxy, list the public `https://` origin |
+| `TRUSTED_PROXY_IPS` | No | | Proxy addresses or CIDR networks whose `X-Forwarded-For` and `X-Forwarded-Proto` are honoured (comma-separated). Empty trusts no one. See [Proxy trust](#4-proxy-trust-trusted_proxy_ips) |
 | `LOG_LEVEL` | No | `info` | Log level |
 | `HOST_BIND` | No | `127.0.0.1` | Host interface for the 8443 port mapping (`0.0.0.0` to reach it from other machines) |
 | `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
@@ -269,6 +370,33 @@ Take a backup first; to roll back, check out the previous release and repeat.
 Some migrations drop retired tables and columns. Their downgrade restores the
 structure but not the data, so the backup is the only way to get that data back.
 
+### Upgrading to the non-root image and proxy trust setting
+
+This release runs the container as a non-root user, adds `TRUSTED_PROXY_IPS`,
+sends the response policy above and deletes the unused `LOG_FORMAT` setting.
+
+1. Remove `LOG_FORMAT` from `.env` and from any `docker-compose.override.yml`.
+   It is ignored as a container environment variable, but a source install
+   refuses to start while `.env` contains it.
+2. Add `TRUSTED_PROXY_IPS=` (empty), or leave it out. Set a value only after the
+   [peer check](#4-proxy-trust-trusted_proxy_ips) shows the proxy's address is
+   distinct from every other client's.
+3. Keep `HOST_BIND`, `SESSION_COOKIE_SECURE` and the `https://` entry in
+   `ALLOWED_ORIGINS`. With trust empty, `ALLOWED_ORIGINS` is still what lets
+   dashboard login work through the proxy.
+4. Rebuild and recreate only the API container:
+
+   ```bash
+   docker compose up -d --build --no-deps api
+   docker compose ps -q db              # same container ID as before
+   docker compose exec api id -u        # non-zero
+   docker compose logs api | grep -i migration
+   curl -fsS http://127.0.0.1:8443/api/v1/health   # your published host port
+   ```
+
+5. Log in to the dashboard, create and revoke an API key over each URL you
+   use (proxy and direct), and run `valt status` from a client.
+
 **Source installs.** The server rejects unknown settings, and it reads `.env`
 from the working directory. When upgrading an install that runs from a source
 checkout, remove from `.env` any key not listed in `.env.example`, or the server
@@ -350,7 +478,16 @@ Example `.env` for a homeserver that serves LAN HTTP and Tailscale HTTPS:
 HOST_BIND=0.0.0.0
 SESSION_COOKIE_SECURE=false
 ALLOWED_ORIGINS=https://valt.tail1234.ts.net
+TRUSTED_PROXY_IPS=
 ```
+
+Leave `TRUSTED_PROXY_IPS` empty here. Tailscale Serve, LAN clients and local
+clients usually reach the container through the same published port, and
+therefore from the same peer address (see the
+[peer check](#4-proxy-trust-trusted_proxy_ips)); trusting that address would let
+any LAN device claim another client's address or an `https` scheme. With trust
+empty, Valt sees Serve traffic as plain HTTP, so it sends no HSTS on the
+Tailscale URL; Serve holds the TLS endpoint either way.
 
 `ALLOWED_ORIGINS` is the list of browser origins Valt trusts, both for CORS and
 for the same-origin (CSRF) check on cookie-authenticated changes such as

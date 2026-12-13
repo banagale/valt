@@ -152,7 +152,9 @@ Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blo
 | DELETE | `/api/v1/account` | JWT | Deactivate the account and request operator purge |
 | GET | `/api/v1/account/export` | JWT | Account and tenant metadata as JSON |
 
-The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`).
+The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`); `/` redirects to the login page.
+
+The container runs as an unprivileged `valt` user. Every response carries a strict Content-Security-Policy and related headers; the dashboard serves its Bootstrap and htmx copies itself and needs no third-party network access. See [Container and Response Security](https://github.com/banagale/valt/blob/main/docs/deployment.md#container-and-response-security).
 
 ## Configuration
 
@@ -166,10 +168,13 @@ Server settings come from environment variables; with Docker Compose, set them i
 | `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |
 | `SESSION_COOKIE_SECURE` | `true` | Set `false` when the dashboard is served over plain HTTP. |
 | `ALLOWED_ORIGINS` | (empty) | Comma-separated CORS / same-origin allowlist for the dashboard. |
+| `TRUSTED_PROXY_IPS` | (empty) | Comma-separated proxy addresses or CIDR networks whose `X-Forwarded-For` and `X-Forwarded-Proto` are honoured; empty trusts no one, and `*` or a malformed entry stops startup. Run the [peer check](https://github.com/banagale/valt/blob/main/docs/deployment.md#4-proxy-trust-trusted_proxy_ips) before setting it. |
 | `ENABLE_DOCS` | `false` | Expose `/docs` and `/redoc`. |
 | `LOG_LEVEL` | `info` | debug, info, warning, error. |
 | `JWT_TOKEN_EXPIRE_HOURS` | `24` | Dashboard session length. |
 | `ERROR_MONITORING_ENABLED`, `SENTRY_DSN` | `false`, (empty) | Optional Sentry error tracking. |
+
+`LOG_FORMAT` no longer exists. When upgrading, remove it from `.env`; see [Upgrading to the non-root image and proxy trust setting](https://github.com/banagale/valt/blob/main/docs/deployment.md#upgrading-to-the-non-root-image-and-proxy-trust-setting) for the other redeploy steps.
 
 ## Development
 
@@ -186,7 +191,7 @@ To run the server outside Docker, point `DATABASE_URL` at a PostgreSQL you contr
 export DATABASE_URL=postgresql+asyncpg://valt:PASSWORD@localhost:5432/valt
 export API_SECRET_KEY=$(openssl rand -hex 32)
 uv run alembic upgrade head
-uv run uvicorn valt.server.main:app --reload --port 8443
+uv run uvicorn valt.server.main:app --reload --port 8443 --no-proxy-headers
 ```
 
 See [CONTRIBUTING.md](https://github.com/banagale/valt/blob/main/CONTRIBUTING.md) to contribute. Report security issues as described in [SECURITY.md](https://github.com/banagale/valt/blob/main/SECURITY.md).

@@ -18,6 +18,9 @@ services:
       SYNC_MAX_CONTENT_BYTES: ${SYNC_MAX_CONTENT_BYTES:-1048576} # UTF-8 content bytes per entry
       SYNC_MAX_METADATA_BYTES: ${SYNC_MAX_METADATA_BYTES:-65536} # Compact JSON UTF-8 metadata bytes per entry
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      # Proxy addresses or CIDR networks whose X-Forwarded-For/-Proto are
+      # honoured. Empty (default) trusts no one. See docs/deployment.md.
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       JWT_TOKEN_EXPIRE_HOURS: ${JWT_TOKEN_EXPIRE_HOURS:-24}
       # Set to "false" for plain-HTTP self-hosted deployments. Browsers DROP

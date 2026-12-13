@@ -58,7 +58,7 @@ src/valt/
   cli.py                          # CLI entry point (Click, uses valt.client)
   client/                         # Python client SDK (Valt, Entry, services, cursor store)
   server/
-    main.py                       # FastAPI app factory, middleware stack
+    main.py                       # App factory, middleware stack, served ASGI assembly
     config.py                     # Settings (env vars, LRU cached)
     database.py                   # AsyncSession, engine setup
     models.py                     # SQLAlchemy ORM (User, Tenant, ApiKey, etc.)
@@ -69,6 +69,7 @@ src/valt/
       jwt_auth.py                 # JWT cookie auth (dashboard, owner_id check)
       rate_limit.py               # Token bucket rate limiter
       request_id.py               # X-Request-ID propagation
+      security_headers.py         # CSP, HSTS (https only) and other response headers
     routers/
       sync.py                     # Push/pull/status (advisory lock, idempotency)
       search.py                   # PostgreSQL FTS
@@ -81,6 +82,8 @@ src/valt/
       passwords.py                # Password rules, bcrypt hashing (threaded helpers, dummy hash)
       tenant.py                   # Tenant provisioning
       tenant_schema.py            # Schema name lookup + validation
+    static/                       # dashboard.css, dashboard.js, vendor/ (Bootstrap, htmx; see vendor/README.md)
+    templates/                    # Dashboard Jinja templates (no inline script or CDN URLs)
 
 alembic/versions/
   001_initial_public_schema.py    # Users, tenants, api_keys, devices, sync tables
@@ -92,7 +95,7 @@ alembic/versions/
   007_lowercase_user_emails.py    # Lowercases users.email; refuses on case-only duplicates
 
 tests/
-  conftest.py                     # Test app factory, fixtures (mocked DB)
+  conftest.py                     # Production app with the limiter off, fixtures (mocked DB)
   test_account.py                 # Account GET, PATCH and export responses
   test_auth.py                    # Auth + JWT tests, session revocation, same-origin rule
   test_identity.py                # Identity service, lowercase email, registration gate
@@ -104,7 +107,9 @@ tests/
   test_client.py                  # Client SDK tests
   test_dashboard.py               # Dashboard routes, CSRF, API key creation
   test_startup_warning.py         # Startup configuration warnings
-  test_template_sri.py            # Subresource integrity of CDN assets
+  test_proxy_headers.py           # TRUSTED_PROXY_IPS parsing and forwarded-header trust
+  test_security_headers.py        # Response policy across response classes, HSTS, docs policy
+  test_static_assets.py           # Vendored dashboard assets, integrity, licenses
   test_configure_tailscale_https.py  # Tailscale Serve helper (stub tailscale/curl)
 
 scripts/
@@ -137,7 +142,7 @@ Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run a
 - **Advisory locks:** `pg_advisory_xact_lock` with SHA-256(tenant_id) for sync push serialization.
 - **Content addressing:** Entries are deduped by (producer, source_id) + content_hash (SHA-256).
 - **Test pattern:** Mock DB sessions with `AsyncMock`, override FastAPI dependencies. Tests never require PostgreSQL.
-- **Middleware order:** Security headers (outermost) > RequestID > RateLimit > CORS (innermost).
+- **Middleware order (outermost first):** trusted proxy headers (only when `TRUSTED_PROXY_IPS` is set) > security headers > RequestID > RateLimit > CORS > PushBodyLimit. `build_asgi_app()` in `main.py` adds the first two around the FastAPI app; `main:app` is the wrapped app.
 
 ## Fixture and Content Hygiene
 

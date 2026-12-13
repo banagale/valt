@@ -122,3 +122,15 @@
   background-color: #0d6efd;
   border-color: #0d6efd;
 }
+
+/* htmx request indicators (htmx's injected default, which the
+   Content-Security-Policy would block as an inline style) */
+.htmx-indicator {
+  opacity: 0;
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: 1;
+  transition: opacity 200ms ease-in;
+}

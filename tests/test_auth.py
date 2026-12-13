@@ -293,6 +293,55 @@ def test_decode_token_rejects_missing_claim(claim: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# API key creation (JSON)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_api_key_json_is_not_cacheable() -> None:
+    """POST /api/v1/auth/api-keys returns the full key once, marked no-store."""
+    from datetime import UTC, datetime
+
+    from httpx import ASGITransport
+
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.main import build_asgi_app
+    from valt.server.middleware.jwt_auth import CurrentUser, get_current_user
+
+    test_app = create_test_app()
+    mock_session = MagicMock()
+    mock_session.commit = AsyncMock()
+
+    def _add(obj):
+        obj.id = "00000000-0000-4000-8000-000000000001"
+        obj.created_at = datetime.now(UTC)
+        obj.last_used_at = None
+
+    mock_session.add = MagicMock(side_effect=_add)
+    mock_session.refresh = AsyncMock()
+
+    async def override_get_db():
+        yield mock_session
+
+    test_app.dependency_overrides[get_db] = override_get_db
+    test_app.dependency_overrides[get_current_user] = lambda: CurrentUser(
+        user_id="user-1", tenant_id="tenant-1", email="user@example.test"
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=build_asgi_app(test_app)), base_url="http://testserver") as ac:
+        response = await ac.post(
+            "/api/v1/auth/api-keys",
+            json={"name": "example key"},
+            headers={"Origin": "http://testserver"},
+        )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["full_key"].startswith("vlt_")
+    assert response.headers["cache-control"] == "no-store"
+
+
+# ---------------------------------------------------------------------------
 # JWT tenant ownership verification
 # ---------------------------------------------------------------------------
 

@@ -11,7 +11,7 @@ from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 
 from tests.test_sync import _build_app_with_auth_override, _make_entry
-from valt.server.main import create_app
+from valt.server.main import build_asgi_app, create_app
 from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 
@@ -75,7 +75,8 @@ async def test_production_push_413_headers_and_rate_limit_precedence(
     monkeypatch.setenv("ALLOWED_ORIGINS", "https://example.test")
     monkeypatch.setitem(RateLimitMiddleware.LIMITS, PUSH_PATH, (1, 1 / 60))
     headers = {"Origin": "https://example.test", "X-Request-ID": "example-request"}
-    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://example.test") as client:
+    served = build_asgi_app(create_app())
+    async with AsyncClient(transport=ASGITransport(app=served), base_url="http://example.test") as client:
         response = await client.post(PUSH_PATH, content=b"invalid JSON", headers=headers)
         throttled = await client.post(PUSH_PATH, content=b"invalid JSON", headers=headers)
 
@@ -84,6 +85,7 @@ async def test_production_push_413_headers_and_rate_limit_precedence(
     assert response.headers["X-Request-ID"] == "example-request"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     assert response.headers["Access-Control-Allow-Origin"] == "https://example.test"
     assert throttled.status_code == 429
     assert int(throttled.headers["Retry-After"]) > 0
