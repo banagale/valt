@@ -31,9 +31,7 @@ async def get_tenant_schema(db: AsyncSession, tenant_id: str) -> str:
     Raises HTTPException 404 if the tenant is not found.
     Raises HTTPException 500 if the schema name fails validation.
     """
-    result = await db.execute(
-        select(Tenant.schema_name).where(Tenant.id == tenant_id)
-    )
+    result = await db.execute(select(Tenant.schema_name).where(Tenant.id == tenant_id))
     schema_name = result.scalar_one_or_none()
 
     if not schema_name:

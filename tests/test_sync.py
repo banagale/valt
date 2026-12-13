@@ -130,11 +130,7 @@ async def test_push_rejects_entry_missing_producer(sync_client: AsyncClient) -> 
     """POST /api/v1/sync/push with an entry missing 'producer' returns 422."""
     response = await sync_client.post(
         "/api/v1/sync/push",
-        json={
-            "entries": [
-                {"kind": "note", "source_id": "entry-1", "content": "hello"}
-            ]
-        },
+        json={"entries": [{"kind": "note", "source_id": "entry-1", "content": "hello"}]},
     )
     assert response.status_code == 422
 
@@ -144,11 +140,7 @@ async def test_push_rejects_entry_missing_kind(sync_client: AsyncClient) -> None
     """POST /api/v1/sync/push with an entry missing 'kind' returns 422."""
     response = await sync_client.post(
         "/api/v1/sync/push",
-        json={
-            "entries": [
-                {"producer": "prod", "source_id": "entry-1", "content": "hello"}
-            ]
-        },
+        json={"entries": [{"producer": "prod", "source_id": "entry-1", "content": "hello"}]},
     )
     assert response.status_code == 422
 
@@ -158,11 +150,7 @@ async def test_push_rejects_entry_missing_source_id(sync_client: AsyncClient) ->
     """POST /api/v1/sync/push with an entry missing 'source_id' returns 422."""
     response = await sync_client.post(
         "/api/v1/sync/push",
-        json={
-            "entries": [
-                {"producer": "prod", "kind": "note", "content": "hello"}
-            ]
-        },
+        json={"entries": [{"producer": "prod", "kind": "note", "content": "hello"}]},
     )
     assert response.status_code == 422
 
@@ -172,11 +160,7 @@ async def test_push_rejects_entry_missing_content(sync_client: AsyncClient) -> N
     """POST /api/v1/sync/push with an entry missing 'content' returns 422."""
     response = await sync_client.post(
         "/api/v1/sync/push",
-        json={
-            "entries": [
-                {"producer": "prod", "kind": "note", "source_id": "entry-1"}
-            ]
-        },
+        json={"entries": [{"producer": "prod", "kind": "note", "source_id": "entry-1"}]},
     )
     assert response.status_code == 422
 
@@ -520,9 +504,7 @@ async def test_push_takes_lock_before_idempotency_and_plan_checks(monkeypatch) -
         {**_make_entry(source_id="b", content="ignored"), "is_deleted": True},
     ]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
-        resp = await ac.post(
-            "/api/v1/sync/push", json={"entries": entries, "idempotency_key": "k1"}
-        )
+        resp = await ac.post("/api/v1/sync/push", json={"entries": entries, "idempotency_key": "k1"})
 
     assert resp.status_code == 200, resp.text
     assert events == ["lock", "idempotency", "limits"]

@@ -63,9 +63,7 @@ async def get_api_key_auth(
         ) from exc
 
     # Look up the API key by key_id
-    result = await db.execute(
-        select(ApiKey).where(ApiKey.key_id == key_id, ApiKey.is_active.is_(True))
-    )
+    result = await db.execute(select(ApiKey).where(ApiKey.key_id == key_id, ApiKey.is_active.is_(True)))
     api_key = result.scalar_one_or_none()
 
     if api_key is None:
@@ -84,11 +82,7 @@ async def get_api_key_auth(
         )
 
     # Update last_used_at
-    await db.execute(
-        update(ApiKey)
-        .where(ApiKey.id == api_key.id)
-        .values(last_used_at=datetime.now(UTC))
-    )
+    await db.execute(update(ApiKey).where(ApiKey.id == api_key.id).values(last_used_at=datetime.now(UTC)))
     await db.flush()
 
     logger.info("Authenticated API key_id=%s for tenant=%s", key_id, api_key.tenant_id)

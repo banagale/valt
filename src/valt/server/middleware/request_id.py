@@ -1,4 +1,5 @@
 """Request ID injection middleware."""
+
 from __future__ import annotations
 
 import uuid

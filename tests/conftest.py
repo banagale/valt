@@ -120,6 +120,7 @@ def create_test_app() -> FastAPI:
     from pathlib import Path
 
     from fastapi.staticfiles import StaticFiles
+
     static_dir = Path(__file__).resolve().parent.parent / "src" / "valt" / "server" / "static"
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")

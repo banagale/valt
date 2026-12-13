@@ -28,9 +28,7 @@ def load_config(path: str | None = None) -> dict[str, str]:
     """
     config_path = Path(path) if path else default_config_path()
     if not config_path.exists():
-        raise FileNotFoundError(
-            f"Valt config not found at {config_path}. Run 'valt init' to set up."
-        )
+        raise FileNotFoundError(f"Valt config not found at {config_path}. Run 'valt init' to set up.")
     with config_path.open() as f:
         return json.load(f)  # type: ignore[no-any-return]
 

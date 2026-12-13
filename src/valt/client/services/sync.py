@@ -31,9 +31,7 @@ class SyncService:
     ) -> PushResponse:
         """Push entries to Valt. Accepts :class:`Entry` objects or raw dicts."""
         payload: dict[str, object] = {
-            "entries": [
-                e.model_dump() if isinstance(e, Entry) else e for e in entries
-            ],
+            "entries": [e.model_dump() if isinstance(e, Entry) else e for e in entries],
         }
         if idempotency_key:
             payload["idempotency_key"] = idempotency_key
@@ -79,9 +77,7 @@ class SyncService:
             if not page.has_more:
                 break
             if page.next_cursor <= current_cursor:
-                raise ValtError(
-                    f"Cursor did not advance: {page.next_cursor} <= {current_cursor}"
-                )
+                raise ValtError(f"Cursor did not advance: {page.next_cursor} <= {current_cursor}")
             current_cursor = page.next_cursor
 
     def pull_all(

@@ -86,9 +86,7 @@ async def get_current_user(
         )
 
     # Verify user exists and is active
-    result = await db.execute(
-        select(User).where(User.id == user_id, User.is_active.is_(True))
-    )
+    result = await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
     user = result.scalar_one_or_none()
 
     if user is None:
@@ -98,9 +96,7 @@ async def get_current_user(
         )
 
     # Verify tenant exists, is active, and belongs to this user
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active.is_(True))
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active.is_(True)))
     tenant = result.scalar_one_or_none()
 
     if tenant is None:

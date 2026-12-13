@@ -54,9 +54,7 @@ async def create_checkout_session(
     """Create a Stripe Checkout session for upgrading to Pro."""
     _require_stripe_configured()
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == current_user.tenant_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -89,11 +87,7 @@ async def create_checkout_session(
             api_key=_get_stripe_api_key(),
         )
         customer_id = customer.id
-        await db.execute(
-            update(Tenant)
-            .where(Tenant.id == tenant.id)
-            .values(stripe_customer_id=customer_id)
-        )
+        await db.execute(update(Tenant).where(Tenant.id == tenant.id).values(stripe_customer_id=customer_id))
         await db.commit()
 
     session = await run_in_threadpool(
@@ -131,9 +125,7 @@ async def create_portal_session(
     """Create a Stripe Customer Portal session for managing subscription."""
     _require_stripe_configured()
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == current_user.tenant_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -175,9 +167,7 @@ async def get_subscription(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Return current plan info, limits, and usage for the tenant."""
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == current_user.tenant_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -282,11 +272,7 @@ async def _handle_checkout_completed(event: dict, db: AsyncSession) -> None:
         logger.warning("Checkout completed but no tenant_id in metadata")
         return
 
-    await db.execute(
-        update(Tenant)
-        .where(Tenant.id == tenant_id)
-        .values(plan="pro", stripe_customer_id=customer_id)
-    )
+    await db.execute(update(Tenant).where(Tenant.id == tenant_id).values(plan="pro", stripe_customer_id=customer_id))
     await db.commit()
     logger.info("Tenant upgraded to pro: tenant=%s customer=%s", tenant_id, customer_id)
 
@@ -300,9 +286,7 @@ async def _handle_subscription_updated(event: dict, db: AsyncSession) -> None:
     if not customer_id:
         return
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.stripe_customer_id == customer_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.stripe_customer_id == customer_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         logger.warning("Subscription updated for unknown customer: %s", customer_id)
@@ -311,9 +295,7 @@ async def _handle_subscription_updated(event: dict, db: AsyncSession) -> None:
     # If subscription is active, ensure pro plan
     if sub_status in ("active", "trialing"):
         if tenant.plan != "pro":
-            await db.execute(
-                update(Tenant).where(Tenant.id == tenant.id).values(plan="pro")
-            )
+            await db.execute(update(Tenant).where(Tenant.id == tenant.id).values(plan="pro"))
             await db.commit()
             logger.info("Tenant plan synced to pro: tenant=%s", tenant.id)
     elif sub_status in ("past_due", "unpaid"):
@@ -332,17 +314,13 @@ async def _handle_subscription_deleted(event: dict, db: AsyncSession) -> None:
     if not customer_id:
         return
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.stripe_customer_id == customer_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.stripe_customer_id == customer_id))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         logger.warning("Subscription deleted for unknown customer: %s", customer_id)
         return
 
-    await db.execute(
-        update(Tenant).where(Tenant.id == tenant.id).values(plan="free")
-    )
+    await db.execute(update(Tenant).where(Tenant.id == tenant.id).values(plan="free"))
     await db.commit()
     logger.info("Tenant downgraded to free: tenant=%s", tenant.id)
 
@@ -352,9 +330,7 @@ async def _handle_payment_failed(event: dict, db: AsyncSession) -> None:
     invoice = _event_object(event)
     customer_id = invoice.get("customer")
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.stripe_customer_id == customer_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.stripe_customer_id == customer_id))
     tenant = result.scalar_one_or_none()
     tenant_id = tenant.id if tenant else "unknown"
 

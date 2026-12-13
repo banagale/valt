@@ -1,4 +1,5 @@
 """Password policy, hashing, and verification shared by the API and dashboard."""
+
 from __future__ import annotations
 
 import bcrypt

@@ -41,10 +41,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-BASE_HTML_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "src" / "valt" / "server" / "templates" / "base.html"
-)
+BASE_HTML_PATH = Path(__file__).resolve().parent.parent / "src" / "valt" / "server" / "templates" / "base.html"
 
 # Matches both <script ... integrity="sha384-..."> and <link ... integrity="sha384-...">.
 # We extract (src_or_href_url, integrity_value) pairs.
@@ -79,11 +76,13 @@ def test_base_html_lists_all_three_cdn_assets() -> None:
     html = BASE_HTML_PATH.read_text()
     pairs = _extract_sri_pairs(html)
     urls = sorted(url for url, _ in pairs)
-    assert urls == sorted([
-        "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css",
-        "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js",
-        "https://unpkg.com/htmx.org@1.9.12/dist/htmx.min.js",
-    ]), (
+    assert urls == sorted(
+        [
+            "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css",
+            "https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js",
+            "https://unpkg.com/htmx.org@1.9.12/dist/htmx.min.js",
+        ]
+    ), (
         "base.html CDN assets drifted from the expected set. If you added or "
         "removed a CDN <script>/<link>, update this test AND ensure SRI "
         "verification still covers every entry."
@@ -119,9 +118,7 @@ def test_sri_hashes_match_upstream_content() -> None:
             resp = httpx.get(url, follow_redirects=True, timeout=15.0)
         except httpx.HTTPError as exc:
             pytest.skip(f"network unavailable while fetching {url}: {exc}")
-        assert resp.status_code == 200, (
-            f"CDN returned {resp.status_code} for {url} — cannot verify SRI"
-        )
+        assert resp.status_code == 200, f"CDN returned {resp.status_code} for {url} — cannot verify SRI"
         actual = _sha384_b64(resp.content)
         if actual != expected:
             mismatches.append(

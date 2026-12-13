@@ -44,8 +44,7 @@ def validate_secret_key(secret: str) -> None:
         raise RuntimeError(f"API_SECRET_KEY is a known placeholder value. {hint}")
     if len(secret) < MIN_SECRET_KEY_LENGTH:
         raise RuntimeError(
-            f"API_SECRET_KEY is too short ({len(secret)} characters, "
-            f"minimum {MIN_SECRET_KEY_LENGTH}). {hint}"
+            f"API_SECRET_KEY is too short ({len(secret)} characters, minimum {MIN_SECRET_KEY_LENGTH}). {hint}"
         )
 
 

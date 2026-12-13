@@ -150,9 +150,7 @@ async def login(
         )
 
     # Get the user's tenant
-    result = await db.execute(
-        select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True))
-    )
+    result = await db.execute(select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True)))
     tenant = result.scalar_one_or_none()
 
     if tenant is None:
@@ -263,9 +261,7 @@ async def revoke_api_key(
             detail="API key not found",
         )
 
-    await db.execute(
-        update(ApiKey).where(ApiKey.id == str(key_uuid)).values(is_active=False)
-    )
+    await db.execute(update(ApiKey).where(ApiKey.id == str(key_uuid)).values(is_active=False))
     await db.commit()
 
     logger.info(

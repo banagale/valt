@@ -1,4 +1,5 @@
 """Per-endpoint rate limiting middleware."""
+
 from __future__ import annotations
 
 import math
@@ -24,13 +25,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     # Rate limits: (max_tokens, refill_per_second)
     LIMITS = {
-        "/api/v1/auth/register": (5, 5 / 60),    # 5 per minute
-        "/api/v1/auth/login": (10, 10 / 60),      # 10 per minute
-        "/cloud/register": (5, 5 / 60),           # 5 per minute
-        "/cloud/login": (10, 10 / 60),            # 10 per minute
-        "/api/v1/sync/push": (60, 1),             # 60 per minute
-        "/api/v1/sync/pull": (120, 2),            # 120 per minute
-        "/api/v1/search": (30, 0.5),              # 30 per minute
+        "/api/v1/auth/register": (5, 5 / 60),  # 5 per minute
+        "/api/v1/auth/login": (10, 10 / 60),  # 10 per minute
+        "/cloud/register": (5, 5 / 60),  # 5 per minute
+        "/cloud/login": (10, 10 / 60),  # 10 per minute
+        "/api/v1/sync/push": (60, 1),  # 60 per minute
+        "/api/v1/sync/pull": (120, 2),  # 120 per minute
+        "/api/v1/search": (30, 0.5),  # 30 per minute
     }
 
     # Dashboard form routes: only the form submission counts, not the page
@@ -53,9 +54,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """
         self._last_sweep = now
         idle = [
-            key
-            for key, b in self.buckets.items()
-            if b.tokens + (now - b.last_refill) * b.refill_rate >= b.max_tokens
+            key for key, b in self.buckets.items() if b.tokens + (now - b.last_refill) * b.refill_rate >= b.max_tokens
         ]
         for key in idle:
             del self.buckets[key]

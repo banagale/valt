@@ -81,7 +81,8 @@ async def create_tenant(
     await db.execute(text(f"CREATE SEQUENCE IF NOT EXISTS {schema_name}.change_seq"))
 
     # Create the entries table in the tenant schema
-    await db.execute(text(f"""
+    await db.execute(
+        text(f"""
         CREATE TABLE IF NOT EXISTS {schema_name}.entries (
             id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
             change_seq BIGINT NOT NULL DEFAULT nextval('{schema_name}.change_seq'),
@@ -100,51 +101,57 @@ async def create_tenant(
             deleted_at TIMESTAMPTZ,
             search_vector TSVECTOR
         )
-    """))
+    """)
+    )
 
     # Create indexes. Index names are scoped to the tenant schema, so they do
     # not need the schema name in them (which would push them past 63 chars).
-    await db.execute(text(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_producer_source_id "
-        f"ON {schema_name}.entries (producer, source_id)"
-    ))
-    await db.execute(text(
-        "CREATE INDEX IF NOT EXISTS idx_entries_change_seq "
-        f"ON {schema_name}.entries (change_seq)"
-    ))
-    await db.execute(text(
-        "CREATE INDEX IF NOT EXISTS idx_entries_producer_kind "
-        f"ON {schema_name}.entries (producer, kind)"
-    ))
-    await db.execute(text(
-        "CREATE INDEX IF NOT EXISTS idx_entries_deleted_change_seq "
-        f"ON {schema_name}.entries (is_deleted, change_seq)"
-    ))
-    await db.execute(text(
-        "CREATE INDEX IF NOT EXISTS idx_entries_search_vector "
-        f"ON {schema_name}.entries USING GIN (search_vector)"
-    ))
+    await db.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_producer_source_id "
+            f"ON {schema_name}.entries (producer, source_id)"
+        )
+    )
+    await db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_entries_change_seq ON {schema_name}.entries (change_seq)"))
+    await db.execute(
+        text(f"CREATE INDEX IF NOT EXISTS idx_entries_producer_kind ON {schema_name}.entries (producer, kind)")
+    )
+    await db.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS idx_entries_deleted_change_seq "
+            f"ON {schema_name}.entries (is_deleted, change_seq)"
+        )
+    )
+    await db.execute(
+        text(f"CREATE INDEX IF NOT EXISTS idx_entries_search_vector ON {schema_name}.entries USING GIN (search_vector)")
+    )
 
     # Create FTS trigger to auto-update search_vector
-    await db.execute(text(f"""
+    await db.execute(
+        text(f"""
         CREATE OR REPLACE FUNCTION {schema_name}.entries_search_update() RETURNS trigger AS $$
         BEGIN
             NEW.search_vector := to_tsvector('english', coalesce(NEW.content, ''));
             RETURN NEW;
         END;
         $$ LANGUAGE plpgsql
-    """))
+    """)
+    )
 
-    await db.execute(text(f"""
+    await db.execute(
+        text(f"""
         DROP TRIGGER IF EXISTS trg_entries_search_update ON {schema_name}.entries
-    """))
+    """)
+    )
 
-    await db.execute(text(f"""
+    await db.execute(
+        text(f"""
         CREATE TRIGGER trg_entries_search_update
             BEFORE INSERT OR UPDATE ON {schema_name}.entries
             FOR EACH ROW
             EXECUTE FUNCTION {schema_name}.entries_search_update()
-    """))
+    """)
+    )
 
     logger.info(
         "Created tenant: id=%s slug=%s schema=%s owner=%s",
