@@ -285,17 +285,20 @@ The four sync limits accept positive integers and apply to `POST /api/v1/sync/pu
 ## Backups
 
 Back up before accepting real data and before every upgrade. All state lives
-in the `db` service, so a logical dump is enough. `pg_dump` reads one
-consistent snapshot, so the API can keep running while it backs up.
+in the `db` service, so a logical dump is enough.
 
 ### Back up
 
-Run this from the deployed checkout. It stops at the first failed command,
-including a failure inside the pipeline, and only renames the archive into
-place after the dump has finished and decrypts to a complete dump. Next to the
-archive it writes a `.txt` file with the checkout's commit, the database's
-migration revision and each tenant's entry count, which the restore checks
-against.
+Run this from the deployed checkout during a maintenance window. Pause any
+maintenance jobs and direct database writers before running it, and keep them
+paused until it finishes. Keep other backup, restore and deployment operations
+out of this window. The script stops the API while it captures the summary
+and dump from the same database state. It restarts the API if it was running
+when the backup began, including on failure.
+
+The script publishes each backup as a directory under `backups/`, with an
+encrypted SQL dump and an encrypted summary containing the checkout's commit,
+database migration revision and each tenant's entry count.
 
 ```bash
 #!/usr/bin/env bash
@@ -303,7 +306,23 @@ set -euo pipefail
 umask 077
 
 passphrase=/path/to/backup-passphrase   # keep it off the database volume
-name="valt_$(date +%Y%m%d_%H%M%S)"
+mkdir -p backups
+mkdir backups/.backup.lock
+running_api=
+cleanup() {
+  local result=$?
+  if [[ -n "$running_api" ]]; then
+    docker compose start api || result=1
+  fi
+  rmdir backups/.backup.lock || result=1
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+name="backups/valt_$(date -u +%Y%m%d_%H%M%S)_$$"
+mkdir "$name.part"
+commit=$(git rev-parse HEAD)
 
 # Revision and per-tenant entry counts, one "label value..." line each.
 summary() {
@@ -313,50 +332,64 @@ summary() {
         query_to_xml(format('SELECT count(*) AS n FROM %I.entries', t.schema_name), false, true, '')))[1]::text
         FROM tenants t ORDER BY t.slug"
 }
-commit=$(git rev-parse HEAD)
-counts=$(summary valt)
-printf 'commit %s\n%s\n' "$commit" "$counts" > "$name.txt.part"
+
+running_api=$(docker compose ps --status running --quiet api)
+docker compose stop api
+{
+  printf 'commit %s\n' "$commit"
+  summary valt
+} | gpg --symmetric --batch --passphrase-file "$passphrase" > "$name.part/summary.txt.gpg"
 
 docker compose exec -T db pg_dump -U valt -d valt \
   | gzip \
-  | gpg --symmetric --batch --passphrase-file "$passphrase" -o "$name.sql.gz.gpg.part"
+  | gpg --symmetric --batch --passphrase-file "$passphrase" > "$name.part/dump.sql.gz.gpg"
 
-# Verify: the archive decrypts, decompresses and ends with pg_dump's trailer.
-trailer=$(gpg --decrypt --batch --quiet --passphrase-file "$passphrase" "$name.sql.gz.gpg.part" \
+if [[ -n "$running_api" ]]; then
+  docker compose start api
+  running_api=
+fi
+
+# Verify both files before publishing the pair with a directory rename.
+gpg --decrypt --batch --quiet --passphrase-file "$passphrase" < "$name.part/summary.txt.gpg" > /dev/null
+trailer=$(gpg --decrypt --batch --quiet --passphrase-file "$passphrase" < "$name.part/dump.sql.gz.gpg" \
   | gunzip | tail -n 5)
 grep -q '^-- PostgreSQL database dump complete' <<< "$trailer"
 
-mv "$name.sql.gz.gpg.part" "$name.sql.gz.gpg"
-mv "$name.txt.part" "$name.txt"
-echo "backup ok: $name.sql.gz.gpg"
+mv "$name.part" "$name"
+echo "backup ok: $name"
 ```
 
-A failed run exits non-zero and leaves only `.part` files; delete them.
-Schedule the script with cron or a systemd timer, copy the archive and its
-`.txt` file off the server, and rehearse a restore regularly (the restore
-below works on a spare machine too).
+If the run fails before publishing, delete the incomplete `.part` directory.
+If it is forcibly terminated, check the API and remove `backups/.backup.lock`
+once you have confirmed the backup process has exited. Schedule the script
+during a maintenance window, copy the entire backup directory off the server
+and rehearse a restore regularly.
 
 ### Restore
 
-A restore never writes into the live database. It loads the dump into a new,
-empty database, checks it against the backup's `.txt` file, and only then
-swaps it in, keeping the previous database until you drop it. Use the same
-steps after losing the database volume: `docker compose up -d db` creates a
-fresh, empty `valt` database for the swap to replace.
+A restore loads the dump into a fresh database and verifies it before swapping
+it into service. The previous database stays available for rollback. After
+losing the database volume, start with `docker compose up -d db` to create
+an empty `valt` database for the swap to replace. Before restoring, pause
+automatic sync on every client and keep it paused through the resync in
+step 4. Pause direct database writers and maintenance jobs through the swap.
 
-**1. Load and verify.** Run this script from the deployed checkout with the
-archive name, without `.sql.gz.gpg`, as its argument (for example
-`./restore-check.sh valt_20260101_030000`). It stops the API first, so nothing
-writes during the restore or holds a connection to the database being
-swapped. It stops at the first failed command, `psql` runs without reading any
-`~/.psqlrc` (`-X`) and stops at the first SQL error, and the load is a single
-transaction, so it applies completely or not at all.
+**1. Load and verify.** Run this script from the deployed checkout and pass the
+backup directory, for example `./restore-check.sh backups/valt_20260101_030000_1234`.
+The script stops the API so it releases connections and no clients write
+during the restore. It stops on command, pipeline or SQL errors. The load runs
+in a single transaction in the new database.
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 backup=$1
 passphrase=/path/to/backup-passphrase
+mkdir -p backups
+work=$(mktemp -d backups/.restore.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 
 # The same summary as the backup script.
 summary() {
@@ -367,27 +400,32 @@ summary() {
         FROM tenants t ORDER BY t.slug"
 }
 
+gpg --decrypt --batch --quiet --passphrase-file "$passphrase" < "$backup/summary.txt.gpg" > "$work/summary"
+commit=$(sed -n '1s/^commit //p' "$work/summary")
+[[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+sed '1d' "$work/summary" > "$work/expected"
+
 docker compose stop api
 docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE valt_restore'
-gpg --decrypt --batch --quiet --passphrase-file "$passphrase" "$backup.sql.gz.gpg" \
+gpg --decrypt --batch --quiet --passphrase-file "$passphrase" < "$backup/dump.sql.gz.gpg" \
   | gunzip \
   | docker compose exec -T db psql -X -U valt -d valt_restore -v ON_ERROR_STOP=1 --single-transaction -q
-# Revision and entry counts must match what the backup recorded.
-diff <(grep -v '^commit ' "$backup.txt") <(summary valt_restore)
-echo "restore ok: valt_restore matches $backup.txt"
+summary valt_restore > "$work/actual"
+diff -u "$work/expected" "$work/actual"
+echo "restore ok: valt_restore matches $backup"
+echo "backup commit: $commit"
 ```
 
-The live `valt` database is untouched whatever happens. If the script fails,
-read its error, drop the partial copy and run it again once the cause is
-fixed:
+If the script fails, leave the live database in place. Read the error, drop
+the disposable copy, and run the script again after fixing the cause:
 
 ```bash
 docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS valt_restore'
 ```
 
-`CREATE DATABASE` fails if `valt_restore` is left over from an earlier attempt;
-drop it the same way. A `diff` difference means the archive is not the backup
-you meant or the load went wrong: do not swap it in.
+`CREATE DATABASE` fails if `valt_restore` is left over from an earlier attempt.
+Drop it the same way. Proceed to the swap only after the script reports
+`restore ok`.
 
 **2. Swap it in.** With the API still stopped, rename the current database
 aside and the restored copy into its place, in one transaction:
@@ -398,24 +436,35 @@ docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 --singl
   -c 'ALTER DATABASE valt_restore RENAME TO valt'
 ```
 
-**3. Start the matching application revision.** Check out the commit recorded
-in the backup's `.txt` file, so the server's newest migration is the restored
-revision and the entrypoint's `alembic upgrade head` has nothing to do, then
-start the API:
+**3. Start the matching application revision.** Set `backup_commit` to the
+commit printed by the successful restore check. Check it out so the server's
+newest migration matches the restored database, then start the API:
 
 ```bash
-git checkout "$(awk '$1 == "commit" {print $2}' valt_20260101_030000.txt)"
+git checkout "$backup_commit"
 docker compose up -d --build --no-deps api
 docker compose logs api | grep -i -E 'migration|error'
 curl -fsS http://localhost:8443/api/v1/health
 ```
 
-This leaves the checkout on a detached commit; switch back to your branch
-(`git switch main`) before the next upgrade. Starting a newer checkout instead upgrades the restored database to that
-checkout's migrations on startup; do that only when the backup is the starting
+Switch back to your branch (`git switch main`) before the next upgrade.
+Starting a newer checkout instead upgrades the restored database to that
+checkout's migrations on startup. Do that only when the backup is the starting
 point for an upgrade.
 
-**4. Clean up.** Once clients sync correctly, drop the previous database:
+**4. Resync every client.** Keep automatic sync paused until each client
+has reconciled pending local changes with the restored server. Rebuild each
+local replica from cursor 0, including every filtered feed, and replace all
+saved cursors with the corresponding `next_cursor` from the rebuilt feeds.
+For the CLI use `valt pull --all --cursor 0 --json` to fetch both the entries and
+the new cursor. Verify the rebuilt replica before resuming normal sync.
+
+On servers with stale-cursor detection, a saved cursor ahead of the tenant's
+current maximum returns HTTP `409` with `stale_cursor`. Clients still need the
+full reset after every restore. Once new writes advance the server to or past
+an old cursor, that check cannot detect divergence or changes the client missed.
+
+**5. Clean up.** Once clients sync correctly, drop the previous database:
 
 ```bash
 docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE valt_before_restore'
@@ -915,9 +964,10 @@ run, so nothing is half-applied. Then either:
 
 If a migration completed but left data wrong, stop the API
 (`docker compose stop api`) and restore the backup taken before the upgrade
-(see [Restore](#restore)); the restore ends by starting the release the backup
-came from. Downgrading instead only helps when every revision you roll back is
-reversible in data (see [Downgrades and data](#downgrades-and-data)).
+(see [Restore](#restore)). Start the release the backup came from and resync
+every client before normal sync resumes. Downgrading helps only when every
+revision you roll back is reversible in data (see [Downgrades and
+data](#downgrades-and-data)).
 
 **Database volume lost**
 
