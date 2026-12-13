@@ -141,8 +141,10 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 from uuid import UUID
 
+
 class Entry(BaseModel):
     """An entry to push to Valt."""
+
     producer: str
     kind: str
     source_id: str
@@ -151,14 +153,17 @@ class Entry(BaseModel):
     schema_version: int = 1
     is_deleted: bool = False
 
+
 class PushResponse(BaseModel):
     created: int
     updated: int
     skipped: int
     deleted: int
 
+
 class SyncEntry(BaseModel):
     """An entry returned from pull."""
+
     id: UUID
     change_seq: int
     producer: str
@@ -172,16 +177,19 @@ class SyncEntry(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+
 class PullResponse(BaseModel):
     entries: list[SyncEntry]
     next_cursor: int
     has_more: bool
+
 
 class SyncStatus(BaseModel):
     total_entries: int
     entries_by_producer: dict[str, int]
     entries_by_kind: dict[str, int]
     highest_change_seq: int
+
 
 class SearchHit(BaseModel):
     id: UUID
@@ -192,9 +200,11 @@ class SearchHit(BaseModel):
     metadata: dict | None = None
     headline: str
 
+
 class SearchResponse(BaseModel):
     results: list[SearchHit]
     total: int
+
 
 class HealthResponse(BaseModel):
     status: str
@@ -206,8 +216,10 @@ class HealthResponse(BaseModel):
 ```python
 # valt/client/exceptions.py
 
+
 class ValtError(Exception):
     """Base exception for all Valt SDK errors."""
+
     def __init__(
         self,
         message: str,
@@ -218,8 +230,8 @@ class ValtError(Exception):
     ):
         self.status_code = status_code
         self.request_id = request_id
-        self.error_code = error_code   # machine-readable: "stale_cursor", "cursor_expired", etc.
-        self.body = body               # full parsed response body for programmatic recovery
+        self.error_code = error_code  # machine-readable: "stale_cursor", "cursor_expired", etc.
+        self.body = body  # full parsed response body for programmatic recovery
         super().__init__(message)
 
     @property
@@ -227,38 +239,51 @@ class ValtError(Exception):
         """Whether this error is likely transient and worth retrying."""
         return False  # overridden by retryable subclasses
 
+
 class ValtAuthError(ValtError):
     """401: Invalid or expired API key."""
+
 
 class ValtForbiddenError(ValtError):
     """403: Permission denied (CSRF, ownership)."""
 
+
 class ValtNotFoundError(ValtError):
     """404: Resource not found."""
+
 
 class ValtValidationError(ValtError):
     """422: Request validation failed. `self.body` contains field-level errors."""
 
+
 class ValtConflictError(ValtError):
     """409: Idempotency key reused with different body."""
+
 
 class ValtStaleCursorError(ValtError):
     """Cursor is too old; tombstone window has passed. Client must full-resync (cursor=0).
     Raised when the server indicates the cursor has expired."""
 
+
 class ValtRateLimitError(ValtError):
     """429: Rate limit exceeded."""
+
     retryable = True
+
     def __init__(self, message: str, retry_after: int | None = None, **kwargs):
         self.retry_after = retry_after
         super().__init__(message, **kwargs)
 
+
 class ValtServerError(ValtError):
     """5xx: Server-side error."""
+
     retryable = True
+
 
 class ValtConnectionError(ValtError):
     """Network connectivity failure."""
+
     retryable = True
 ```
 
@@ -271,14 +296,20 @@ The `error_code` and `body` fields on the base class enable programmatic recover
 
 import httpx
 from valt.client.exceptions import (
-    ValtError, ValtAuthError, ValtForbiddenError, ValtNotFoundError,
-    ValtConflictError, ValtRateLimitError, ValtServerError,
+    ValtError,
+    ValtAuthError,
+    ValtForbiddenError,
+    ValtNotFoundError,
+    ValtConflictError,
+    ValtRateLimitError,
+    ValtServerError,
     ValtConnectionError,
 )
 from valt.client.models import HealthResponse
 from valt.client.services.sync import SyncService
 from valt.client.services.search import SearchService
 from valt.client.config import load_config
+
 
 class Valt:
     """Valt API client."""
@@ -317,6 +348,7 @@ class Valt:
     def from_env(cls) -> "Valt":
         """Create client from VALT_API_KEY and VALT_BASE_URL env vars."""
         import os
+
         api_key = os.environ.get("VALT_API_KEY")
         if not api_key:
             raise ValtError("VALT_API_KEY environment variable not set")
@@ -327,6 +359,7 @@ class Valt:
     def auto(cls) -> "Valt":
         """Auto-resolve credentials: env vars > config file > error."""
         import os
+
         api_key = os.environ.get("VALT_API_KEY")
         base_url = os.environ.get("VALT_BASE_URL")
         if api_key:
@@ -354,6 +387,7 @@ class Valt:
 ```python
 # valt/client/services/sync.py
 
+
 class SyncService:
     def __init__(self, client: httpx.Client):
         self._client = client
@@ -365,10 +399,7 @@ class SyncService:
     ) -> PushResponse:
         """Push entries to Valt. Accepts Entry objects or raw dicts."""
         payload = {
-            "entries": [
-                e.model_dump() if isinstance(e, Entry) else e
-                for e in entries
-            ],
+            "entries": [e.model_dump() if isinstance(e, Entry) else e for e in entries],
         }
         if idempotency_key:
             payload["idempotency_key"] = idempotency_key
@@ -440,6 +471,7 @@ class SyncService:
 
 ```python
 # valt/client/services/search.py
+
 
 class SearchService:
     def __init__(self, client: httpx.Client):
@@ -523,6 +555,7 @@ import os
 import tempfile
 from pathlib import Path
 
+
 def _config_dir() -> Path:
     """Resolve config directory honoring XDG_CONFIG_HOME."""
     xdg = os.environ.get("XDG_CONFIG_HOME")
@@ -530,8 +563,10 @@ def _config_dir() -> Path:
         return Path(xdg) / "valt"
     return Path.home() / ".config" / "valt"
 
+
 def _default_config_path() -> Path:
     return _config_dir() / "config.json"
+
 
 def load_config(path: str | None = None) -> dict:
     """Load config from JSON file. Returns dict with 'api_key' and 'server_url'."""
@@ -540,6 +575,7 @@ def load_config(path: str | None = None) -> dict:
         raise FileNotFoundError(f"Valt config not found at {config_path}. Run 'valt init' to set up.")
     with config_path.open() as f:
         return json.load(f)
+
 
 def save_config(config: dict, path: str | None = None) -> None:
     """Save config atomically with restricted permissions (0600)."""
@@ -567,11 +603,14 @@ import tempfile
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+
 @runtime_checkable
 class CursorStore(Protocol):
     """Protocol for cursor persistence. Implement this to store cursors your way."""
+
     def get(self, key: str = "_default") -> int: ...
     def set(self, cursor: int, key: str = "_default") -> None: ...
+
 
 class FileCursorStore:
     """File-based cursor persistence with atomic writes. Not required, just convenient.
@@ -618,6 +657,7 @@ After the SDK exists, `cli.py` becomes a thin wrapper:
 ```python
 # Before (current): raw httpx calls in every command
 # After: CLI imports and uses the SDK
+
 
 @cli.command()
 def status():

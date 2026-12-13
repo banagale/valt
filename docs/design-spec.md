@@ -77,8 +77,7 @@ entries
 ```python
 # In push handler:
 async with db.begin():
-    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"),
-                     {"lock_id": tenant_lock_hash})
+    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": tenant_lock_hash})
     # All entry inserts/updates happen here
     # change_seq assigned from sequence
     # Transaction commits, lock releases
