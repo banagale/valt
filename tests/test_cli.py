@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
@@ -510,7 +511,17 @@ def test_pull_rate_limit_retry_is_bounded(args: list[str], retry_after: str, wai
     assert sleep.call_args_list == waits
 
 
-def test_pull_stale_cursor_prints_resync_command() -> None:
+@pytest.mark.parametrize("mode", [[], ["--all"]])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        [],
+        ["--producer", "example producer"],
+        ["--kind", "example's kind"],
+        ["--producer", "example $(command)", "--kind", "example;kind"],
+    ],
+)
+def test_pull_stale_cursor_prints_resync_command(mode: list[str], filters: list[str]) -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             409,
@@ -522,12 +533,12 @@ def test_pull_stale_cursor_prints_resync_command() -> None:
         httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
         patch("valt.cli.Valt.from_config", return_value=Valt(api_key="vlt_test", http_client=http)),
     ):
-        result = make_runner().invoke(cli, ["pull", "--all", "--cursor", "42"])
+        result = make_runner().invoke(cli, ["pull", *mode, "--cursor", "42", *filters])
 
     assert result.exit_code == 1
     assert result.stdout == ""
-    assert "cursor is ahead of the server (restored from backup?);" in result.stderr
-    assert "resync with valt pull --all --cursor 0" in " ".join(result.stderr.split())
+    assert "cursor is ahead of the server (restored from backup?)." in result.stderr
+    assert result.stderr.splitlines()[-1] == shlex.join(["valt", "pull", "--all", "--cursor", "0", *filters])
     assert "request_id: example-request" in result.stderr
 
 
