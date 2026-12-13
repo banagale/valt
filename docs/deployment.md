@@ -284,22 +284,141 @@ The four sync limits accept positive integers and apply to `POST /api/v1/sync/pu
 
 ## Backups
 
-Back up before accepting real data. All state lives in the `db` service, so a logical dump is enough:
+Back up before accepting real data and before every upgrade. All state lives
+in the `db` service, so a logical dump is enough. `pg_dump` reads one
+consistent snapshot, so the API can keep running while it backs up.
+
+### Back up
+
+Run this from the deployed checkout. It stops at the first failed command,
+including a failure inside the pipeline, and only renames the archive into
+place after the dump has finished and decrypts to a complete dump. Next to the
+archive it writes a `.txt` file with the checkout's commit, the database's
+migration revision and each tenant's entry count, which the restore checks
+against.
 
 ```bash
-# Dump, compress and encrypt (keep the passphrase file off the database volume)
-docker compose exec -T db pg_dump -U valt valt | gzip \
-  | gpg --symmetric --batch --passphrase-file /path/to/backup-passphrase \
-  -o "valt_$(date +%Y%m%d_%H%M%S).sql.gz.gpg"
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+passphrase=/path/to/backup-passphrase   # keep it off the database volume
+name="valt_$(date +%Y%m%d_%H%M%S)"
+
+# Revision and per-tenant entry counts, one "label value..." line each.
+summary() {
+  docker compose exec -T db psql -X -U valt -d "$1" -v ON_ERROR_STOP=1 -tA -F ' ' \
+    -c "SELECT 'revision', version_num FROM alembic_version" \
+    -c "SELECT 'tenant', t.slug, (xpath('/row/n/text()',
+        query_to_xml(format('SELECT count(*) AS n FROM %I.entries', t.schema_name), false, true, '')))[1]::text
+        FROM tenants t ORDER BY t.slug"
+}
+commit=$(git rev-parse HEAD)
+counts=$(summary valt)
+printf 'commit %s\n%s\n' "$commit" "$counts" > "$name.txt.part"
+
+docker compose exec -T db pg_dump -U valt -d valt \
+  | gzip \
+  | gpg --symmetric --batch --passphrase-file "$passphrase" -o "$name.sql.gz.gpg.part"
+
+# Verify: the archive decrypts, decompresses and ends with pg_dump's trailer.
+trailer=$(gpg --decrypt --batch --quiet --passphrase-file "$passphrase" "$name.sql.gz.gpg.part" \
+  | gunzip | tail -n 5)
+grep -q '^-- PostgreSQL database dump complete' <<< "$trailer"
+
+mv "$name.sql.gz.gpg.part" "$name.sql.gz.gpg"
+mv "$name.txt.part" "$name.txt"
+echo "backup ok: $name.sql.gz.gpg"
 ```
 
-Schedule it with cron or a systemd timer, keep copies off the server, and test a restore regularly.
+A failed run exits non-zero and leaves only `.part` files; delete them.
+Schedule the script with cron or a systemd timer, copy the archive and its
+`.txt` file off the server, and rehearse a restore regularly (the restore
+below works on a spare machine too).
 
 ### Restore
 
+A restore never writes into the live database. It loads the dump into a new,
+empty database, checks it against the backup's `.txt` file, and only then
+swaps it in, keeping the previous database until you drop it. Use the same
+steps after losing the database volume: `docker compose up -d db` creates a
+fresh, empty `valt` database for the swap to replace.
+
+**1. Load and verify.** Run this script from the deployed checkout with the
+archive name, without `.sql.gz.gpg`, as its argument (for example
+`./restore-check.sh valt_20260101_030000`). It stops the API first, so nothing
+writes during the restore or holds a connection to the database being
+swapped. It stops at the first failed command, `psql` runs without reading any
+`~/.psqlrc` (`-X`) and stops at the first SQL error, and the load is a single
+transaction, so it applies completely or not at all.
+
 ```bash
-gpg --decrypt --batch --passphrase-file /path/to/backup-passphrase BACKUP.sql.gz.gpg \
-  | gunzip | docker compose exec -T db psql -U valt valt
+#!/usr/bin/env bash
+set -euo pipefail
+backup=$1
+passphrase=/path/to/backup-passphrase
+
+# The same summary as the backup script.
+summary() {
+  docker compose exec -T db psql -X -U valt -d "$1" -v ON_ERROR_STOP=1 -tA -F ' ' \
+    -c "SELECT 'revision', version_num FROM alembic_version" \
+    -c "SELECT 'tenant', t.slug, (xpath('/row/n/text()',
+        query_to_xml(format('SELECT count(*) AS n FROM %I.entries', t.schema_name), false, true, '')))[1]::text
+        FROM tenants t ORDER BY t.slug"
+}
+
+docker compose stop api
+docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE valt_restore'
+gpg --decrypt --batch --quiet --passphrase-file "$passphrase" "$backup.sql.gz.gpg" \
+  | gunzip \
+  | docker compose exec -T db psql -X -U valt -d valt_restore -v ON_ERROR_STOP=1 --single-transaction -q
+# Revision and entry counts must match what the backup recorded.
+diff <(grep -v '^commit ' "$backup.txt") <(summary valt_restore)
+echo "restore ok: valt_restore matches $backup.txt"
+```
+
+The live `valt` database is untouched whatever happens. If the script fails,
+read its error, drop the partial copy and run it again once the cause is
+fixed:
+
+```bash
+docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS valt_restore'
+```
+
+`CREATE DATABASE` fails if `valt_restore` is left over from an earlier attempt;
+drop it the same way. A `diff` difference means the archive is not the backup
+you meant or the load went wrong: do not swap it in.
+
+**2. Swap it in.** With the API still stopped, rename the current database
+aside and the restored copy into its place, in one transaction:
+
+```bash
+docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 --single-transaction \
+  -c 'ALTER DATABASE valt RENAME TO valt_before_restore' \
+  -c 'ALTER DATABASE valt_restore RENAME TO valt'
+```
+
+**3. Start the matching application revision.** Check out the commit recorded
+in the backup's `.txt` file, so the server's newest migration is the restored
+revision and the entrypoint's `alembic upgrade head` has nothing to do, then
+start the API:
+
+```bash
+git checkout "$(awk '$1 == "commit" {print $2}' valt_20260101_030000.txt)"
+docker compose up -d --build --no-deps api
+docker compose logs api | grep -i -E 'migration|error'
+curl -fsS http://localhost:8443/api/v1/health
+```
+
+This leaves the checkout on a detached commit; switch back to your branch
+(`git switch main`) before the next upgrade. Starting a newer checkout instead upgrades the restored database to that
+checkout's migrations on startup; do that only when the backup is the starting
+point for an upgrade.
+
+**4. Clean up.** Once clients sync correctly, drop the previous database:
+
+```bash
+docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE valt_before_restore'
 ```
 
 ---
@@ -353,32 +472,61 @@ backup retention policy.
 
 ## Migrations
 
-Migrations run automatically when the container starts. To run them manually:
+Migrations run automatically when the API container starts: its entrypoint
+runs `alembic upgrade head` and then starts the server. Alembic applies all
+pending migrations of one run in a single transaction, so a migration that
+fails leaves the database at the revision it had before the run.
+
+To run Alembic yourself, use a one-off container from the API image with the
+entrypoint replaced. It starts neither the server nor an automatic upgrade, so
+it works whether the API is running, stopped or failing at startup. The `db`
+service must be running; `--no-deps` keeps Compose from recreating it.
 
 ```bash
-docker compose exec api alembic upgrade head
+docker compose run --rm --no-deps --entrypoint alembic api current   # revision of the database
+docker compose run --rm --no-deps --entrypoint alembic api history   # revisions this image knows
+docker compose run --rm --no-deps --entrypoint alembic api upgrade head
+docker compose run --rm --no-deps --entrypoint alembic api check     # models and migrations agree
+docker compose run --rm --no-deps --entrypoint sh api                # a shell in the image
 ```
 
-To roll back one migration:
+### Downgrades and data
+
+A downgrade restores a revision's schema, not always its data:
+
+| Revision | Change | What downgrading past it restores |
+|---|---|---|
+| `004` | Removes billing, metering and device tracking | Tables and columns come back empty or with defaults. Plans, Stripe IDs, devices, usage and counters are lost. |
+| `005` | Drops `deleted_tenants.purge_due_at` | The column, computed as the deletion request time plus 30 days. |
+| `006` | Adds `users.token_version` | The previous schema: the column is dropped. |
+| `007` | Lowercases account emails | Nothing: the original letter case is not kept. |
+
+Migrations `004` and `007` are not reversible in data. Rolling back past either
+of them means restoring a backup taken before the upgrade (see
+[Restore](#restore)), not running a downgrade.
+
+Downgrade with the image of the newer release, before you check out the older
+one: an older image does not contain the newer migration scripts and cannot
+downgrade from a revision it does not know. Stop the API first so the
+entrypoint does not upgrade again:
 
 ```bash
-docker compose exec api alembic downgrade -1
-```
-
-Check that models and migrations are in sync:
-
-```bash
-docker compose exec api alembic check
+docker compose stop api
+docker compose run --rm --no-deps --entrypoint alembic api downgrade <older-head>   # e.g. 006
+git checkout <older-release>
+docker compose up -d --build --no-deps api
 ```
 
 ---
 
 ## Upgrading
 
-Take a backup first (see [Backups](#backups)). Some migrations drop retired
-tables and columns; their downgrade restores the structure but not the data,
-so the backup is the only way to get that data back. To roll back, restore the
-backup and check out the previous release.
+Take a backup first (see [Backups](#backups)) and keep it until the new
+release has run cleanly. Migrations `004` and `007` cannot be undone in data
+(see [Downgrades and data](#downgrades-and-data)); rolling back past them means
+restoring that backup, which also starts the release it was taken from. If the
+API fails to start after the upgrade, see
+[Recovery Procedures](#recovery-procedures).
 
 ```bash
 git pull
@@ -733,20 +881,51 @@ returns `{"status":"ok",...}` without manual intervention.
 
 ## Recovery Procedures
 
-**Bad migration shipped**
+**API container fails at startup**
+
+The entrypoint runs `alembic upgrade head` before the server starts, so a
+failing migration (or a server that fails at startup) makes the container exit, and Compose restarts it and
+retries the migration in a loop. `docker compose exec` cannot reach a
+container that keeps exiting; use one-off containers instead.
 
 ```bash
-docker compose exec api alembic downgrade -1
-# If data-destructive, restore the last good backup (see Backups > Restore)
+docker compose stop api                                              # end the restart loop
+docker compose logs --tail 100 api                                   # read the error
+docker compose run --rm --no-deps --entrypoint alembic api current   # where the database is
 ```
+
+A failed migration run leaves the database at the revision it had before the
+run, so nothing is half-applied. Then either:
+
+- **Fix the cause and start again**, when the log names something you can
+  correct, such as the case-only duplicate emails in
+  [step 4 of the 0.1.0 upgrade](#upgrading-an-install-from-before-the-010-release).
+  Use `docker compose exec db psql -X -U valt valt` or a shell in the image
+  (`docker compose run --rm --no-deps --entrypoint sh api`), then
+  `docker compose up -d --no-deps api`.
+- **Return to the previous release.** If `alembic current` shows that
+  release's revision, check it out and start it:
+  `git checkout <previous release>` and
+  `docker compose up -d --build --no-deps api`. If the migrations completed and
+  the server itself fails, downgrade first as in
+  [Downgrades and data](#downgrades-and-data), or restore the backup taken
+  before the upgrade when the rollback crosses `004` or `007`.
+
+**Bad migration shipped**
+
+If a migration completed but left data wrong, stop the API
+(`docker compose stop api`) and restore the backup taken before the upgrade
+(see [Restore](#restore)); the restore ends by starting the release the backup
+came from. Downgrading instead only helps when every revision you roll back is
+reversible in data (see [Downgrades and data](#downgrades-and-data)).
 
 **Database volume lost**
 
+Start the database alone, which creates a fresh, empty `valt` database, then
+follow [Restore](#restore) from step 1 with the latest backup:
+
 ```bash
 docker compose up -d db
-# restore the latest backup (see Backups > Restore), then
-docker compose up -d
-curl https://valt.example.com/api/v1/health
 ```
 
 **Compromised API key**
