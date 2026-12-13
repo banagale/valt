@@ -62,6 +62,21 @@ async def require_same_origin(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed")
 
 
+async def get_current_user_for_mutation(
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> CurrentUser:
+    """get_current_user for unsafe API routes, with CSRF protection for cookie sessions.
+
+    A cookie-authenticated request must come from a trusted Origin or
+    Referer. A Bearer JWT is exempt: browsers never attach one on their own,
+    so a cross-site page cannot make the request carry it.
+    """
+    if current_user.credential == "cookie":
+        await require_same_origin(request)
+    return current_user
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -149,8 +164,7 @@ async def login(
 @router.post("/api-keys", status_code=status.HTTP_201_CREATED, response_model=ApiKeyCreated)
 async def create_api_key(
     body: ApiKeyCreate,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreated:
     """Create a new API key for the current user's tenant."""
@@ -215,8 +229,7 @@ async def list_api_keys(
 @router.delete("/api-keys/{key_uuid}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_api_key(
     key_uuid: UUID,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Revoke an API key (set is_active=False)."""

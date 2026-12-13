@@ -512,3 +512,114 @@ async def test_stale_token_version_refused_on_dashboard() -> None:
         resp = await ac.get("/cloud/settings", follow_redirects=False)
     assert resp.status_code == 302
     assert resp.headers["location"] == "/cloud/login"
+
+
+# ---------------------------------------------------------------------------
+# Same-origin check depends on the credential
+# ---------------------------------------------------------------------------
+
+KEY_UUID = "00000000-0000-4000-8000-000000000001"
+
+
+class _MutationDb(_AccountDb):
+    """_AccountDb that also serves API-key rows and accepts inserts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.added: list[object] = []
+        self.commits = 0
+
+    async def execute(self, query, *args, **kwargs):
+        if "FROM api_keys" in str(query):
+            key = MagicMock()
+            key.key_id = "0123456789abcdef"
+            result = MagicMock()
+            result.scalar_one_or_none.return_value = key
+            return result
+        return await super().execute(query, *args, **kwargs)
+
+    def add(self, obj) -> None:
+        obj.id = KEY_UUID
+        obj.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        obj.last_used_at = None
+        self.added.append(obj)
+
+    async def commit(self) -> None:
+        self.commits += 1
+
+
+MUTATIONS = [
+    ("POST", "/api/v1/auth/api-keys", {"name": "example key"}, 201),
+    ("DELETE", f"/api/v1/auth/api-keys/{KEY_UUID}", None, 204),
+    ("PATCH", "/api/v1/account", {"email": "other@example.com", "current_password": OLD_PASSWORD}, 200),
+    ("DELETE", "/api/v1/account", None, 200),
+]
+
+
+def _session_token() -> str:
+    return create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "expected"), MUTATIONS)
+async def test_bearer_jwt_without_origin_reaches_mutations(method: str, path: str, body, expected: int) -> None:
+    """A Bearer-JWT client sends no Origin or Referer and is not refused by the CSRF check."""
+    fake = _MutationDb()
+    async with _account_client(fake) as ac:
+        resp = await ac.request(method, path, json=body, headers={"Authorization": f"Bearer {_session_token()}"})
+    assert resp.status_code == expected, resp.text
+    assert fake.commits >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "expected"), MUTATIONS)
+@pytest.mark.parametrize(
+    "origin_headers",
+    [{}, {"Origin": "https://evil.example.com"}, {"Referer": "https://evil.example.com/page"}],
+)
+async def test_cookie_without_trusted_origin_is_refused(
+    method: str, path: str, body, expected: int, origin_headers: dict[str, str]
+) -> None:
+    fake = _MutationDb()
+    async with _account_client(fake) as ac:
+        ac.cookies.set("valt_session", _session_token())
+        resp = await ac.request(method, path, json=body, headers=origin_headers)
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == "CSRF validation failed"
+    assert fake.commits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "expected"), MUTATIONS)
+async def test_cookie_with_trusted_origin_reaches_mutations(method: str, path: str, body, expected: int) -> None:
+    fake = _MutationDb()
+    async with _account_client(fake) as ac:
+        ac.cookies.set("valt_session", _session_token())
+        resp = await ac.request(method, path, json=body, headers={"Origin": "http://testserver"})
+    assert resp.status_code == expected, resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "expected"), MUTATIONS)
+async def test_invalid_bearer_does_not_exempt_a_cookie(method: str, path: str, body, expected: int) -> None:
+    """A bad Bearer token never earns the exemption, even with a valid cookie alongside."""
+    fake = _MutationDb()
+    async with _account_client(fake) as ac:
+        ac.cookies.set("valt_session", _session_token())
+        resp = await ac.request(method, path, json=body, headers={"Authorization": "Bearer not-a-valid-jwt"})
+    assert resp.status_code == 401
+    assert fake.commits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body", "expected"), MUTATIONS)
+async def test_api_key_header_does_not_exempt_a_cookie(method: str, path: str, body, expected: int) -> None:
+    """An API-key Authorization header is not a JWT; the cookie session is still origin-checked."""
+    fake = _MutationDb()
+    async with _account_client(fake) as ac:
+        ac.cookies.set("valt_session", _session_token())
+        resp = await ac.request(
+            method, path, json=body, headers={"Authorization": "Bearer vlt_0123456789abcdef_000000000000000000000000"}
+        )
+    assert resp.status_code == 403
+    assert fake.commits == 0

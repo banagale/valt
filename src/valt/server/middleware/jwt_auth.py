@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -23,6 +24,11 @@ SESSION_ALGORITHM = "HS256"
 REQUIRED_CLAIMS = ["sub", "tenant_id", "exp", "token_version"]
 
 
+# Where the accepted session token came from. Browsers attach the cookie to
+# cross-site requests on their own; they never add a Bearer header.
+Credential = Literal["cookie", "bearer"]
+
+
 @dataclass
 class CurrentUser:
     """Resolved identity from JWT session auth."""
@@ -30,6 +36,7 @@ class CurrentUser:
     user_id: str
     tenant_id: str
     email: str
+    credential: Credential = "cookie"
 
 
 class InvalidSession(Exception):
@@ -69,7 +76,7 @@ def decode_access_token(token: str) -> dict:
     )
 
 
-async def resolve_session(db: AsyncSession, token: str) -> CurrentUser:
+async def resolve_session(db: AsyncSession, token: str, credential: Credential = "cookie") -> CurrentUser:
     """Resolve a session token to its user, or raise InvalidSession.
 
     Checks the signature and claims, that the user and tenant exist and are
@@ -119,6 +126,7 @@ async def resolve_session(db: AsyncSession, token: str) -> CurrentUser:
         user_id=user_id,
         tenant_id=tenant_id,
         email=user.email,
+        credential=credential,
     )
 
 
@@ -126,8 +134,13 @@ async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> CurrentUser:
-    """FastAPI dependency: authenticate via JWT Bearer header or httponly cookie."""
+    """FastAPI dependency: authenticate via JWT Bearer header or httponly cookie.
+
+    A non-API-key Bearer header wins over the cookie; if it is invalid the
+    request fails rather than falling back to the cookie.
+    """
     token: str | None = None
+    credential: Credential = "bearer"
 
     # Check Authorization header first (API/SDK usage)
     auth_header = request.headers.get("Authorization")
@@ -137,6 +150,7 @@ async def get_current_user(
     # Fall back to cookie (dashboard/browser usage)
     if not token:
         token = request.cookies.get(COOKIE_NAME)
+        credential = "cookie"
 
     if not token:
         raise HTTPException(
@@ -145,6 +159,6 @@ async def get_current_user(
         )
 
     try:
-        return await resolve_session(db, token)
+        return await resolve_session(db, token, credential)
     except InvalidSession as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

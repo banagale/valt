@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import CurrentUser, get_current_user
 from valt.server.models import ApiKey, DeletedTenant, Tenant, User
-from valt.server.routers.auth import require_same_origin
+from valt.server.routers.auth import get_current_user_for_mutation
 from valt.server.schemas import Email, NewPassword
 from valt.server.services.passwords import hash_password_in_thread, verify_password_in_thread
 
@@ -122,8 +122,7 @@ async def get_account(
 @router.patch("", response_model=AccountResponse)
 async def update_account(
     body: AccountUpdateRequest,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> AccountResponse:
     """Update email or password. current_password is always required.
@@ -191,8 +190,7 @@ async def update_account(
 
 @router.delete("", response_model=DeleteAccountResponse)
 async def delete_account(
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> DeleteAccountResponse:
     """Deactivate the account and record the deletion request for operator purge."""
