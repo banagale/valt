@@ -49,9 +49,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: uv sync --extra server
-      - run: uv run alembic upgrade head
-        env:
-          DATABASE_URL: postgresql+asyncpg://valt:valt@localhost:5432/valt
-      - run: uv run alembic check
+      # Seeds tenant data at 003, then runs upgrade head, downgrade 003,
+      # upgrade head and alembic check, asserting the catalog at each step.
+      - run: uv run python scripts/migration_smoke.py
         env:
           DATABASE_URL: postgresql+asyncpg://valt:valt@localhost:5432/valt
