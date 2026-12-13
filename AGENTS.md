@@ -104,7 +104,7 @@ tests/
   test_client.py                  # Client SDK tests
   test_dashboard.py               # Dashboard routes, CSRF, API key creation
   test_startup_warning.py         # Startup configuration warnings
-  test_template_sri.py            # Subresource integrity of CDN assets
+  test_static_assets.py           # Vendored dashboard assets, integrity, licenses
   test_configure_tailscale_https.py  # Tailscale Serve helper (stub tailscale/curl)
 
 scripts/

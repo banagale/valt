@@ -78,10 +78,10 @@
           </p>
 
           <!-- Create key form -->
-          <form hx-post="/cloud/settings/api-keys"
+          <form id="vlt-create-key-form"
+                hx-post="/cloud/settings/api-keys"
                 hx-target="#vlt-api-keys-section"
                 hx-swap="innerHTML"
-                hx-on::after-request="this.reset()"
                 class="d-flex gap-2 mb-4 vlt-create-key-form">
             <input type="text" class="form-control form-control-sm"
                    name="name" placeholder="Key name (e.g. work laptop)"
