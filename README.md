@@ -186,7 +186,7 @@ To run the server outside Docker, point `DATABASE_URL` at a PostgreSQL you contr
 export DATABASE_URL=postgresql+asyncpg://valt:PASSWORD@localhost:5432/valt
 export API_SECRET_KEY=$(openssl rand -hex 32)
 uv run alembic upgrade head
-uv run uvicorn valt.server.main:app --reload --port 8443
+uv run uvicorn valt.server.main:app --reload --port 8443 --no-proxy-headers
 ```
 
 See [CONTRIBUTING.md](https://github.com/banagale/valt/blob/main/CONTRIBUTING.md) to contribute. Report security issues as described in [SECURITY.md](https://github.com/banagale/valt/blob/main/SECURITY.md).

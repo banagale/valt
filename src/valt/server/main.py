@@ -4,14 +4,17 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
+from starlette.types import ASGIApp
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 import valt
-from valt.server.config import get_settings, validate_secret_key
+from valt.server.config import get_settings, parse_trusted_proxy_ips, validate_secret_key
 from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
@@ -72,6 +75,8 @@ def create_app() -> FastAPI:
     # Refuse to start with a missing, short, or publicly known JWT secret:
     # anyone who knows the key can forge a dashboard session.
     validate_secret_key(settings.API_SECRET_KEY)
+    # Refuse to start with a wildcard or malformed proxy trust entry.
+    parse_trusted_proxy_ips(settings.TRUSTED_PROXY_IPS)
 
     app = FastAPI(
         title="Valt",
@@ -118,4 +123,19 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+def build_asgi_app(app: FastAPI) -> ASGIApp:
+    """Wrap the FastAPI app in the outer layers the server runs behind.
+
+    Forwarded headers are honoured only from the peers in TRUSTED_PROXY_IPS.
+    uvicorn's own proxy handling is turned off (--no-proxy-headers) so this
+    is the single forwarding layer.
+    """
+    trusted = parse_trusted_proxy_ips(get_settings().TRUSTED_PROXY_IPS)
+    asgi: ASGIApp = app
+    if trusted:
+        # uvicorn types ASGI apps more narrowly than Starlette; the protocol is the same.
+        asgi = cast(ASGIApp, ProxyHeadersMiddleware(cast(Any, asgi), trusted_hosts=trusted))
+    return asgi
+
+
+app = build_asgi_app(create_app())
