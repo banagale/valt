@@ -43,7 +43,7 @@ Create keys in the dashboard at `/cloud/settings` or with [`POST /api/v1/auth/ap
 ```bash
 TOKEN=$(curl -fsS https://valt.example.com/api/v1/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email": "user@example.test", "password": "example-password"}' | jq -r .access_token)
+  -d '{"email": "user@example.com", "password": "example-password"}' | jq -r .access_token)
 curl -fsS https://valt.example.com/api/v1/account -H "Authorization: Bearer $TOKEN"
 ```
 
@@ -104,7 +104,7 @@ The email is validated and stored with the whole address lowercased, so an addre
 **Request body**
 ```json
 {
-  "email": "user@example.test",
+  "email": "user@example.com",
   "password": "example-password"
 }
 ```
@@ -135,7 +135,7 @@ Authenticate and get a [session token](#session-token-jwt-bearer-or-cookie). The
 **Request body**
 ```json
 {
-  "email": "user@example.test",
+  "email": "user@example.com",
   "password": "example-password"
 }
 ```
@@ -455,7 +455,7 @@ Get your account profile and tenant info.
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "email": "user@example.test",
+  "email": "user@example.com",
   "is_active": true,
   "is_verified": false,
   "created_at": "2026-03-01T10:00:00Z",
@@ -475,7 +475,7 @@ Update your email or password. Always requires `current_password` for verificati
 **Request body**
 ```json
 {
-  "email": "new@example.test",
+  "email": "new@example.com",
   "password": "new-example-password",
   "current_password": "old-example-password"
 }
@@ -523,7 +523,7 @@ Return account and tenant metadata as JSON. This is not a full data export. The 
 {
   "account": {
     "id": "...",
-    "email": "user@example.test",
+    "email": "user@example.com",
     "is_active": true,
     "is_verified": false,
     "created_at": "2026-03-01T10:00:00Z",

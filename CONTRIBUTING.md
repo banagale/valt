@@ -23,5 +23,5 @@ to the core API.
 Tests, fixtures, docs, comments and sample output use abstract placeholder
 data only. Do not commit real names, email addresses, organization or product
 names, hostnames, URLs, local paths, API keys or task IDs from your own work.
-Use neutral stand-ins such as `user@example.test`, `valt.example.com`,
+Use neutral stand-ins such as `user@example.com`, `valt.example.com`,
 `example/repo` and `vlt_example_0000`.
