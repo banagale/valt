@@ -48,7 +48,7 @@ See [docs/deployment.md](https://github.com/banagale/valt/blob/main/docs/deploym
 
 ## Usage
 
-`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file. There is no default server: `valt init` needs `--server` (or asks for it), and a config without a server URL fails with a message saying how to set one.
+`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file. A config without a server URL fails with a message saying how to set one.
 
 All commands accept `-h` / `--help`.
 
@@ -58,7 +58,7 @@ All commands accept `-h` / `--help`.
 valt init [--server URL] [--key KEY]
 ```
 
-Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. Prompts for any value not given as a flag; the key prompt hides input.
+Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. If a flag is omitted, setup reads the corresponding environment variable (`VALT_BASE_URL` for `--server`, `VALT_API_KEY` for `--key`). Setup prompts for any missing value and hides input at the key prompt.
 For HTTP URLs with a non-loopback host, `valt init` warns before sending the API key.
 
 ```bash
@@ -89,7 +89,7 @@ valt push --file entries.jsonl
 valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
 ```
 
-Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (default 100; the server allows at most 1000). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (1–1000, default 100). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
 
 The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
@@ -113,7 +113,7 @@ Shows live (non-deleted) entry counts in total and by producer and kind, and the
 valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
 ```
 
-Full-text search (PostgreSQL) across the tenant's live entries, ranked by relevance. Every word must match; words are stemmed (`tomatoes` matches `tomato`), common stopwords are ignored, and quotes, `OR` and `-term` have no special meaning. `--limit` defaults to 20 (the server allows at most 200). The human view shows `producer / kind / source_id` and a highlighted snippet for each hit; `--json-output` returns `{"results": [...], "total": N}`.
+Full-text search (PostgreSQL) across the tenant's live entries, ranked by relevance. Every word must match; words are stemmed (`tomatoes` matches `tomato`), common stopwords are ignored, and quotes, `OR` and `-term` have no special meaning. `--limit` accepts 1–200 and defaults to 20. The human view shows `producer / kind / source_id` and a highlighted snippet for each hit; `--json-output` returns `{"results": [...], "total": N}`.
 
 ```bash
 valt search "indexing" --producer example --json-output

@@ -23,6 +23,10 @@ from valt.client.config import default_config_path, save_config
 console = Console()
 err_console = Console(stderr=True)
 
+# Match the server's query limits without importing server dependencies.
+MAX_PULL_LIMIT = 1000
+MAX_SEARCH_LIMIT = 200
+
 
 def _handle_error(exc: ValtError) -> None:
     """Print a user-friendly error and exit."""
@@ -68,12 +72,17 @@ def _is_plaintext_remote(server_url: str) -> bool:
 
 
 @cli.command()
-@click.option("--server", "server_opt", default=None, help="Your Valt server URL (required; prompted if omitted).")
-@click.option("--key", "key_opt", default=None, help="API key. Prompted for (hidden input) when omitted.")
+@click.option(
+    "--server", "server_opt", envvar="VALT_BASE_URL", show_envvar=True, help="Valt server URL. Prompts if unset."
+)
+@click.option(
+    "--key", "key_opt", envvar="VALT_API_KEY", show_envvar=True, help="API key. Prompts with hidden input if unset."
+)
 def init(server_opt: str | None, key_opt: str | None) -> None:
     """Interactive setup: configure server URL and API key.
 
-    Pass --server and --key (or VALT_API_KEY) to run without prompts.
+    Flags take precedence over environment variables. Setup prompts for
+    any missing value.
     """
     console.print(Panel("[bold]Valt Setup[/bold]", expand=False))
 
@@ -85,7 +94,9 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
         server_url = (server_opt or click.prompt("Server URL (e.g. https://valt.example.com)")).strip().rstrip("/")
         api_key = (key_opt or click.prompt("API key", hide_input=True)).strip()
     except click.Abort:
-        raise click.UsageError("No input to prompt from: pass both --server and --key.") from None
+        raise click.UsageError(
+            "No input to prompt from: pass --server and --key or set VALT_BASE_URL and VALT_API_KEY."
+        ) from None
     if not server_url.startswith(("http://", "https://")):
         raise click.BadParameter(f"{server_url!r} must start with http:// or https://", param_hint="--server")
     if _is_plaintext_remote(server_url):
@@ -141,8 +152,9 @@ def push(file_path: str, json_output: bool) -> None:
     Example line:
       {"producer": "example", "kind": "note", "source_id": "pd-1", "content": "hello"}
 
-    An entry whose producer + source_id already exists is updated when its
-    content, metadata or schema_version differs and skipped when all match.
+    An existing live entry with the same (producer, source_id) is updated
+    when its content, metadata, kind or schema_version changes and skipped
+    when all four match.
     """
     path = Path(file_path)
     raw = path.read_text()
@@ -230,7 +242,11 @@ def push(file_path: str, json_output: bool) -> None:
     help="Return entries with change_seq greater than this.",
 )
 @click.option(
-    "--limit", default=100, show_default=True, type=click.IntRange(min=1), help="Maximum number of entries to return."
+    "--limit",
+    default=100,
+    show_default=True,
+    type=click.IntRange(min=1, max=MAX_PULL_LIMIT),
+    help="Maximum number of entries to return.",
 )
 @click.option("--out", "out_path", default=None, type=click.Path(), help="Write output to this file instead of stdout.")
 @click.option(
@@ -338,7 +354,13 @@ def status(json_output: bool) -> None:
 @click.argument("query")
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
-@click.option("--limit", default=20, show_default=True, type=click.IntRange(min=1), help="Maximum number of results.")
+@click.option(
+    "--limit",
+    default=20,
+    show_default=True,
+    type=click.IntRange(min=1, max=MAX_SEARCH_LIMIT),
+    help="Maximum number of results.",
+)
 @click.option("--json-output", "--json", "json_output", is_flag=True, default=False, help="Output as JSON.")
 def search(query: str, producer: str | None, kind: str | None, limit: int, json_output: bool) -> None:
     """Search entries (PostgreSQL full-text search, ranked by relevance).
