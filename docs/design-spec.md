@@ -230,7 +230,7 @@ The CLI is the reference client. Tool integrations (like bloon) use it as a libr
 - Password hashing: bcrypt with work factor 12
 
 ### Session security
-- CSRF protection: SameSite=Lax cookies + Origin header validation on state-changing requests
+- CSRF protection: SameSite=Lax cookies + Origin header validation on state-changing requests authenticated by the session cookie (Bearer-JWT requests are exempt; browsers never send that header on their own)
 - Session revocation: every JWT carries the user's `token_version`; a password change increments it, which ends every existing session (the caller's included)
 - Cookie attributes: `HttpOnly`, `Secure` (in production), `SameSite=Lax`, `Path=/`
 
