@@ -2,6 +2,8 @@
 
 This guide covers deploying Valt in production. Valt runs as two Docker containers: the API server and PostgreSQL.
 
+The server is supported from a source checkout, either with Docker Compose (this guide) or run directly from the checkout (see the README's Development section). The `valt` package on PyPI carries the client SDK and CLI; its `server` extra installs the server's dependencies, but the wheel does not include the Alembic migrations, so an installed wheel cannot set up or upgrade a database.
+
 ---
 
 ## Prerequisites
@@ -50,7 +52,9 @@ curl http://localhost:8443/api/v1/health
 ```
 
 Open `http://localhost:8443/` in a browser: it redirects to the dashboard login
-at `/cloud/login`.
+at `/cloud/login`. Register at `/cloud/register`. Registration is open until
+the first account exists and then closes; set `REGISTRATION_ENABLED=true` to
+add more accounts.
 
 ---
 
@@ -79,7 +83,7 @@ REGISTRATION_ENABLED=false
 
 # Your public HTTPS origin, for CORS and the dashboard's CSRF check
 # (comma-separated if multiple)
-ALLOWED_ORIGINS=https://valt.yourdomain.com
+ALLOWED_ORIGINS=https://valt.example.com
 
 # Disable API docs in production
 ENABLE_DOCS=false
@@ -100,7 +104,7 @@ The base `docker-compose.yml` does not publish the database port, and binds the 
 Create a `Caddyfile`:
 
 ```
-valt.yourdomain.com {
+valt.example.com {
     reverse_proxy localhost:8443
 }
 ```
@@ -118,16 +122,16 @@ Caddy automatically provisions and renews TLS certificates from Let's Encrypt.
 ```nginx
 server {
     listen 80;
-    server_name valt.yourdomain.com;
+    server_name valt.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
-    server_name valt.yourdomain.com;
+    server_name valt.example.com;
 
-    ssl_certificate /etc/letsencrypt/live/valt.yourdomain.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/valt.yourdomain.com/privkey.pem;
+    ssl_certificate /etc/letsencrypt/live/valt.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/valt.example.com/privkey.pem;
 
     location / {
         proxy_pass http://localhost:8443;
@@ -139,7 +143,7 @@ server {
 }
 ```
 
-Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
+Use Certbot to obtain certificates: `certbot --nginx -d valt.example.com`
 
 ### 4. Proxy trust (`TRUSTED_PROXY_IPS`)
 
@@ -177,7 +181,7 @@ of every request:
 
 ```bash
 # 1. A request through the proxy
-curl -fsS https://valt.yourdomain.com/api/v1/health
+curl -fsS https://valt.example.com/api/v1/health
 # 2. A request that bypasses the proxy, from another machine if HOST_BIND
 #    allows it, otherwise from the host itself
 curl -fsS http://valt.example.lan:8443/api/v1/health
@@ -196,7 +200,7 @@ docker compose logs --tail 5 api
 
 Apply a change with `docker compose up -d --no-deps api`, then repeat the
 request through the proxy and check that the access log now shows the real
-client address and that `curl -sI https://valt.yourdomain.com/api/v1/health`
+client address and that `curl -sI https://valt.example.com/api/v1/health`
 includes `strict-transport-security`.
 
 ---
@@ -247,20 +251,26 @@ sets; do not add a looser `Content-Security-Policy` there.
 | `DB_PASSWORD` | Yes | | PostgreSQL password; compose refuses to start without it |
 | `API_SECRET_KEY` | Yes | | JWT signing secret, 32+ characters; the server refuses to start when it is empty, short, or a known placeholder |
 | `REGISTRATION_ENABLED` | No | `false` | Sign-up is open until the first account exists, then closed; `true` keeps it open |
-| `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
-| `ALLOWED_ORIGINS` | No | | Browser origins trusted for CORS and the dashboard's CSRF check (comma-separated). Behind an HTTPS proxy, list the public `https://` origin |
+| `ENABLE_DOCS` | No | `false` | Serve `/docs`, `/redoc` and `/openapi.json` |
+| `ALLOWED_ORIGINS` | No | empty (compose); `http://localhost:3000` when unset outside compose | Browser origins trusted for CORS and the CSRF check on cookie-authenticated changes (comma-separated, exact match). Behind an HTTPS proxy, list the public `https://` origin |
 | `TRUSTED_PROXY_IPS` | No | | Proxy addresses or CIDR networks whose `X-Forwarded-For` and `X-Forwarded-Proto` are honoured (comma-separated). Empty trusts no one. See [Proxy trust](#4-proxy-trust-trusted_proxy_ips) |
-| `LOG_LEVEL` | No | `info` | Log level |
+| `LOG_LEVEL` | No | `info` | `debug`, `info`, `warning`, `error` or `critical`; logs are plain text on stdout |
 | `HOST_BIND` | No | `127.0.0.1` | Host interface for the 8443 port mapping (`0.0.0.0` to reach it from other machines) |
 | `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
-| `DATABASE_URL` | No | built from `DB_PASSWORD` by compose | Set it yourself only when running outside Docker Compose |
-| `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session duration |
+| `DATABASE_URL` | No | built from `DB_PASSWORD` by compose; `postgresql+asyncpg://valt:valt@localhost:5432/valt` when unset outside compose | Set it yourself only when running outside Docker Compose |
+| `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session token and cookie lifetime, in hours |
 | `SYNC_MAX_REQUEST_BYTES` | No | `10485760` (10 MiB) | Raw HTTP body bytes per push, including JSON envelope and escaping |
 | `SYNC_MAX_BATCH_SIZE` | No | `1000` | Entries per push |
 | `SYNC_MAX_CONTENT_BYTES` | No | `1048576` (1 MiB) | UTF-8 bytes of decoded content per entry |
 | `SYNC_MAX_METADATA_BYTES` | No | `65536` (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, without forced ASCII escaping. Null counts as zero bytes. |
 | `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry (needs `sentry-sdk` installed; see Monitoring) |
 | `SENTRY_DSN` | No | | Sentry DSN |
+
+`HOST_BIND` and `DB_PASSWORD` are read by `docker-compose.yml`, not by the
+server. Settings are read once at startup; see the note on
+[applying a change](#direct-lan-exposure-plain-http). Outside Compose the
+server also reads a `.env` file in its working directory and refuses to start
+when that file contains a key it does not know.
 
 The four sync limits accept positive integers and apply to `POST /api/v1/sync/push`. Valt returns `413` for a raw body over its limit and `422` for decoded validation failures, including U+0000 or an exceeded batch, content, or metadata limit. An optional reverse-proxy body limit also applies. If the proxy limit is smaller, it can reject a request before Valt receives it. See the [push API reference](api-reference.md#post-apiv1syncpush) for validation details and how pushes update an entry's kind.
 
@@ -357,51 +367,86 @@ docker compose exec api alembic check
 
 ---
 
-## Deploying updates
+## Upgrading
+
+Take a backup first (see [Backups](#backups)). Some migrations drop retired
+tables and columns; their downgrade restores the structure but not the data,
+so the backup is the only way to get that data back. To roll back, restore the
+backup and check out the previous release.
 
 ```bash
 git pull
-docker compose build api
-docker compose up -d api      # migrations run on startup
-curl https://valt.yourdomain.com/api/v1/health
+docker compose up -d --build --no-deps api   # migrations run on startup
+docker compose ps -q db                      # compare with the ID before the upgrade
+docker compose logs api | grep -i migration
+curl -fsS https://valt.example.com/api/v1/health
 ```
 
-Take a backup first; to roll back, check out the previous release and repeat.
-Some migrations drop retired tables and columns. Their downgrade restores the
-structure but not the data, so the backup is the only way to get that data back.
+`--no-deps` rebuilds and recreates only the API container. Without it, Compose
+may also recreate the database container if `docker-compose.yml` changed since
+it started (for example a newer PostgreSQL image).
 
-### Upgrading to the non-root image and proxy trust setting
+### Upgrading an install from before the 0.1.0 release
 
-This release runs the container as a non-root user, adds `TRUSTED_PROXY_IPS`,
-sends the response policy above and deletes the unused `LOG_FORMAT` setting.
+An install set up from an earlier checkout needs these steps once.
 
-1. Remove `LOG_FORMAT` from `.env` and from any `docker-compose.override.yml`.
-   It is ignored as a container environment variable, but a source install
-   refuses to start while `.env` contains it.
-2. Add `TRUSTED_PROXY_IPS=` (empty), or leave it out. Set a value only after the
-   [peer check](#4-proxy-trust-trusted_proxy_ips) shows the proxy's address is
-   distinct from every other client's.
-3. Keep `HOST_BIND`, `SESSION_COOKIE_SECURE` and the `https://` entry in
-   `ALLOWED_ORIGINS`. With trust empty, `ALLOWED_ORIGINS` is still what lets
-   dashboard login work through the proxy.
-4. Rebuild and recreate only the API container:
+**1. Remove retired settings.** Delete these keys from `.env` and from any
+`docker-compose.override.yml`:
 
-   ```bash
-   docker compose up -d --build --no-deps api
-   docker compose ps -q db              # same container ID as before
-   docker compose exec api id -u        # non-zero
-   docker compose logs api | grep -i migration
-   curl -fsS http://127.0.0.1:8443/api/v1/health   # your published host port
-   ```
+| Setting | What happened |
+|---|---|
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Removed with billing and plans. Nothing is metered. |
+| `SELF_HOSTED` | Removed. Every install is self-hosted with no plan limits. |
+| `LOG_FORMAT` | Removed. Logs are plain text. |
+| `JWT_ALGORITHM` | Removed. Sessions are always signed with HS256. |
+| `ENABLE_REGISTRATION` | Renamed to `REGISTRATION_ENABLED`, with a new meaning, below. |
 
-5. Log in to the dashboard, create and revoke an API key over each URL you
-   use (proxy and direct), and run `valt status` from a client.
+Compose passes only the variables listed in `docker-compose.yml`, so a stale
+key is ignored there. A server run from a source checkout refuses to start
+while its `.env` contains a key it does not know.
 
-**Source installs.** The server rejects unknown settings, and it reads `.env`
-from the working directory. When upgrading an install that runs from a source
-checkout, remove from `.env` any key not listed in `.env.example`, or the server
-refuses to start. Docker Compose passes only the variables listed in
-`docker-compose.yml`, so compose deployments are unaffected.
+**2. Decide on registration.** `REGISTRATION_ENABLED` defaults to `false`:
+sign-up is open only until the first account exists. An install that already
+has an account is closed to new sign-ups after the upgrade. Set
+`REGISTRATION_ENABLED=true` only while you add accounts.
+
+**3. Review the newer settings.** `TRUSTED_PROXY_IPS` (empty by default; set
+it only after the [peer check](#4-proxy-trust-trusted_proxy_ips)) and the four
+`SYNC_MAX_*` push limits in the
+[environment reference](#environment-variables-reference). Keep `HOST_BIND`,
+`SESSION_COOKIE_SECURE` and the `https://` entry in `ALLOWED_ORIGINS`.
+
+**4. Resolve case-only duplicate emails if the migration stops.** Account
+emails are now stored lowercased. The migration that lowercases existing
+addresses first checks for accounts whose emails differ only by letter case.
+If it finds any, it stops before changing anything and the API container
+exits (Compose keeps restarting it until the duplicates are resolved). The log
+gives the number of affected addresses, not the addresses. Find
+them with:
+
+```bash
+docker compose exec db psql -U valt valt \
+  -c "SELECT lower(email), count(*) FROM users GROUP BY 1 HAVING count(*) > 1;"
+```
+
+Rename or remove one account of each pair, then start the API again.
+
+**5. Rebuild and verify.** Run the `--no-deps` commands above, then:
+
+```bash
+docker compose exec api id -u        # non-zero: the image runs as user valt
+```
+
+After the upgrade:
+
+- **Everyone signs in again once.** Session tokens now carry a version claim,
+  and tokens issued before the upgrade lack it, so existing dashboard sessions
+  and saved session tokens are refused with `401`.
+- **API keys keep working.** Clients configured with `valt init` and tools
+  using the SDK need no change.
+
+Check by logging in to the dashboard, creating and revoking an API key over
+each URL you use (proxy and direct), and running `valt status` from a client.
 
 ---
 
@@ -412,10 +457,10 @@ refuses to start. Docker Compose passes only the variables listed in
 The health endpoint reports that the API process is up and its version. It does not check the database, so pair it with `docker compose ps` (the `db` service has its own healthcheck) or a monitor that exercises an authenticated call:
 
 ```bash
-curl https://valt.yourdomain.com/api/v1/health
+curl https://valt.example.com/api/v1/health
 ```
 
-Use this in your uptime monitor (UptimeRobot, Healthchecks.io, etc.).
+Use this in your uptime monitor.
 
 ### Sentry error tracking
 
@@ -430,7 +475,7 @@ Without `sentry-sdk` the server logs a warning and runs without error monitoring
 
 ### Log monitoring
 
-Logs are plain text on stdout (there is no JSON log format yet). Ship them with your log collector:
+Logs are plain text on stdout. A JSON log format is not implemented. Ship them with your log collector:
 
 ```bash
 docker compose logs -f api | your-log-shipper
@@ -445,7 +490,7 @@ Alerts to set up:
 
 ## Homeserver Setup (LAN HTTP + Tailscale HTTPS)
 
-For a personal homeserver, the recommended v1 shape is:
+For a personal homeserver, the recommended shape is:
 
 | Client | URL | Transport |
 |---|---|---|
@@ -592,7 +637,7 @@ For HTTP URLs with a non-loopback host, `valt init` warns before sending the API
 
 ### LAN TLS decision
 
-`valt.example.lan` remains HTTP-only for v1.
+`valt.example.lan` stays HTTP-only.
 
 **Trust assumption.** Every machine on the LAN segment is trusted. Over plain
 HTTP, any machine that can observe or alter LAN traffic can read API keys
@@ -600,7 +645,7 @@ HTTP, any machine that can observe or alter LAN traffic can read API keys
 content, and can modify responses. Tailscale traffic is encrypted end to end
 and does not depend on this assumption.
 
-**Why not LAN TLS in v1.** `.lan` names are not public, so no public CA issues
+**Why not LAN TLS.** `.lan` names are not public, so no public CA issues
 certificates for them. Validated LAN TLS means distributing a private CA root
 (mkcert, smallstep) or a self-signed certificate to every client, or running
 a reverse proxy (for example Caddy) with an internal CA, or using a real domain
@@ -676,7 +721,7 @@ launchctl list | grep com.example.colima
 ```
 
 Validate end to end by rebooting and confirming `curl http://valt.example.lan:8443/api/v1/health`
-returns `{"status":"ok"}` without manual intervention.
+returns `{"status":"ok",...}` without manual intervention.
 
 ---
 
@@ -695,7 +740,7 @@ docker compose exec api alembic downgrade -1
 docker compose up -d db
 # restore the latest backup (see Backups > Restore), then
 docker compose up -d
-curl https://yourdomain.com/api/v1/health
+curl https://valt.example.com/api/v1/health
 ```
 
 **Compromised API key**
