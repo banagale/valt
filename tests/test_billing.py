@@ -121,9 +121,7 @@ def _signed_headers(payload: bytes, secret: str) -> dict[str, str]:
     import time
 
     ts = int(time.time())
-    sig = hmac.new(
-        secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256
-    ).hexdigest()
+    sig = hmac.new(secret.encode(), f"{ts}.".encode() + payload, hashlib.sha256).hexdigest()
     return {"stripe-signature": f"t={ts},v1={sig}"}
 
 
@@ -175,9 +173,7 @@ class TestWebhookStripeObjects:
             ),
         ],
     )
-    async def test_webhook_handles_signed_event(
-        self, monkeypatch, event_type: str, obj: dict
-    ) -> None:
+    async def test_webhook_handles_signed_event(self, monkeypatch, event_type: str, obj: dict) -> None:
         """A correctly signed event goes through the real construct_event."""
         import json
         from unittest.mock import AsyncMock, MagicMock
@@ -208,9 +204,7 @@ class TestWebhookStripeObjects:
         app.dependency_overrides[get_db] = mock_get_db
 
         payload = json.dumps(_webhook_event(event_type, obj)).encode()
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://testserver"
-        ) as ac:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
             resp = await ac.post(
                 "/api/v1/billing/webhook",
                 content=payload,

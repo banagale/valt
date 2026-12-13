@@ -150,9 +150,7 @@ class Device(Base):
 
 class SyncIdempotency(Base):
     __tablename__ = "sync_idempotency"
-    __table_args__ = (
-        UniqueConstraint("tenant_id", "key_id", "idempotency_key", name="uq_sync_idempotency"),
-    )
+    __table_args__ = (UniqueConstraint("tenant_id", "key_id", "idempotency_key", name="uq_sync_idempotency"),)
 
     id: Mapped[str] = mapped_column(
         Text,

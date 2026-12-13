@@ -64,6 +64,7 @@ async def test_register_when_disabled_returns_403(client: AsyncClient) -> None:
     get_settings.cache_clear()
 
     import os
+
     original = os.environ.get("ENABLE_REGISTRATION")
     os.environ["ENABLE_REGISTRATION"] = "false"
     get_settings.cache_clear()

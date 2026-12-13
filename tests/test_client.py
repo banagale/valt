@@ -188,9 +188,7 @@ class TestTransport:
 
     def test_error_preserves_request_id(self) -> None:
         client = MagicMock(spec=httpx.Client)
-        client.request.return_value = self._mock_response(
-            500, {"detail": "fail"}, {"x-request-id": "req-abc123"}
-        )
+        client.request.return_value = self._mock_response(500, {"detail": "fail"}, {"x-request-id": "req-abc123"})
         with pytest.raises(ValtServerError) as exc_info:
             sdk_request(client, "GET", "/test")
         assert exc_info.value.request_id == "req-abc123"
@@ -235,6 +233,7 @@ class TestConfig:
     def test_xdg_config_home(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
         from valt.client.config import _config_dir
+
         assert _config_dir() == tmp_path / "valt"
 
 
@@ -311,9 +310,7 @@ class TestValtClient:
         assert client._api_key == "vlt_cfg"
         client.close()
 
-    def test_missing_base_url_fails_with_guidance(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_missing_base_url_fails_with_guidance(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """There is no default server: every entry point must name one."""
         with pytest.raises(ValtError, match="VALT_BASE_URL"):
             Valt(api_key="vlt_test")
@@ -359,5 +356,6 @@ class TestModels:
 
     def test_entry_validation(self) -> None:
         from pydantic import ValidationError
+
         with pytest.raises(ValidationError):
             Entry(producer="", kind="task", source_id="1", content="x")

@@ -1,4 +1,5 @@
 """Optional Sentry error monitoring."""
+
 from __future__ import annotations
 
 import logging
@@ -16,6 +17,7 @@ def init_sentry() -> None:
 
     try:
         import sentry_sdk
+
         sentry_sdk.init(
             dsn=settings.SENTRY_DSN,
             traces_sample_rate=0.1,

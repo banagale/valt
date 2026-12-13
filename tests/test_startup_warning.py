@@ -48,9 +48,11 @@ async def test_startup_warns_when_secure_cookie_with_http_origin(caplog: pytest.
         async with _run_lifespan(app):
             pass
 
-    matching = [r for r in caplog.records
-                if "SESSION_COOKIE_SECURE=true" in r.getMessage()
-                and "http://valt.example.lan:8443" in r.getMessage()]
+    matching = [
+        r
+        for r in caplog.records
+        if "SESSION_COOKIE_SECURE=true" in r.getMessage() and "http://valt.example.lan:8443" in r.getMessage()
+    ]
     assert matching, (
         f"expected WARNING about HTTP origin + Secure cookie; got log records: "
         f"{[r.getMessage() for r in caplog.records]}"
@@ -73,11 +75,9 @@ async def test_startup_silent_when_secure_cookie_with_only_https_origins(
         async with _run_lifespan(app):
             pass
 
-    matching = [r for r in caplog.records
-                if "SESSION_COOKIE_SECURE=true" in r.getMessage()]
+    matching = [r for r in caplog.records if "SESSION_COOKIE_SECURE=true" in r.getMessage()]
     assert not matching, (
-        f"expected NO mismatch warning for HTTPS-only origins; got: "
-        f"{[r.getMessage() for r in matching]}"
+        f"expected NO mismatch warning for HTTPS-only origins; got: {[r.getMessage() for r in matching]}"
     )
 
 
@@ -97,8 +97,7 @@ async def test_startup_silent_when_secure_cookie_disabled(
         async with _run_lifespan(app):
             pass
 
-    matching = [r for r in caplog.records
-                if "SESSION_COOKIE_SECURE=true" in r.getMessage()]
+    matching = [r for r in caplog.records if "SESSION_COOKIE_SECURE=true" in r.getMessage()]
     assert not matching
 
 
@@ -118,9 +117,7 @@ async def test_startup_silent_when_secure_cookie_disabled(
         ("a" * 31, "too short"),
     ],
 )
-def test_create_app_refuses_unsafe_secret(
-    monkeypatch: pytest.MonkeyPatch, secret: str, fragment: str
-) -> None:
+def test_create_app_refuses_unsafe_secret(monkeypatch: pytest.MonkeyPatch, secret: str, fragment: str) -> None:
     monkeypatch.setenv("API_SECRET_KEY", secret)
     get_settings.cache_clear()
 

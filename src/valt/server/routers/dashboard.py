@@ -121,9 +121,9 @@ async def login_submit(
         logger.info("Failed login attempt for email=%s", email)
         settings = get_settings()
         return templates.TemplateResponse(
-        request,
-        "cloud/login.html",
-        {
+            request,
+            "cloud/login.html",
+            {
                 "error": "Invalid email or password.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
@@ -133,25 +133,23 @@ async def login_submit(
     if not user.is_active:
         settings = get_settings()
         return templates.TemplateResponse(
-        request,
-        "cloud/login.html",
-        {
+            request,
+            "cloud/login.html",
+            {
                 "error": "Account is deactivated.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
             status_code=403,
         )
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True))
-    )
+    result = await db.execute(select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True)))
     tenant = result.scalar_one_or_none()
     if tenant is None:
         settings = get_settings()
         return templates.TemplateResponse(
-        request,
-        "cloud/login.html",
-        {
+            request,
+            "cloud/login.html",
+            {
                 "error": "No active tenant found for account.",
                 "enable_registration": settings.ENABLE_REGISTRATION,
             },
@@ -413,9 +411,7 @@ async def billing_page(
 
     settings = get_settings()
 
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == current_user.tenant_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
     tenant = result.scalar_one_or_none()
     plan = tenant.plan if tenant else "free"
 
@@ -447,9 +443,7 @@ async def sync_status_page(
         return _login_redirect()
 
     # Fetch tenant to get schema name
-    result = await db.execute(
-        select(Tenant).where(Tenant.id == current_user.tenant_id)
-    )
+    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
     tenant = result.scalar_one_or_none()
 
     sync_stats = {
@@ -471,35 +465,27 @@ async def sync_status_page(
             by_producer = await db.execute(
                 sa_text(
                     f'SELECT producer, COUNT(*) FROM "{schema}".entries'
-                    f' WHERE is_deleted = false GROUP BY producer ORDER BY producer'
+                    f" WHERE is_deleted = false GROUP BY producer ORDER BY producer"
                 )
             )
-            sync_stats["entries_by_producer"] = {
-                row[0]: row[1] for row in by_producer.fetchall()
-            }
+            sync_stats["entries_by_producer"] = {row[0]: row[1] for row in by_producer.fetchall()}
 
             by_kind = await db.execute(
                 sa_text(
                     f'SELECT kind, COUNT(*) FROM "{schema}".entries'
-                    f' WHERE is_deleted = false GROUP BY kind ORDER BY kind'
+                    f" WHERE is_deleted = false GROUP BY kind ORDER BY kind"
                 )
             )
-            sync_stats["entries_by_kind"] = {
-                row[0]: row[1] for row in by_kind.fetchall()
-            }
+            sync_stats["entries_by_kind"] = {row[0]: row[1] for row in by_kind.fetchall()}
 
-            max_seq = await db.execute(
-                sa_text(f'SELECT COALESCE(MAX(change_seq), 0) FROM "{schema}".entries')
-            )
+            max_seq = await db.execute(sa_text(f'SELECT COALESCE(MAX(change_seq), 0) FROM "{schema}".entries'))
             sync_stats["highest_change_seq"] = max_seq.scalar() or 0
 
         except Exception as exc:
             logger.warning("Sync stats query failed: %s", exc)
 
         # Fetch devices
-        device_result = await db.execute(
-            select(Device).where(Device.tenant_id == current_user.tenant_id)
-        )
+        device_result = await db.execute(select(Device).where(Device.tenant_id == current_user.tenant_id))
         devices = list(device_result.scalars().all())
 
     return templates.TemplateResponse(

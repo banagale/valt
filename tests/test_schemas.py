@@ -65,9 +65,7 @@ def test_sync_entry_in_default_metadata_is_none() -> None:
 
 def test_sync_entry_in_accepts_custom_schema_version() -> None:
     """SyncEntryIn accepts an explicit schema_version."""
-    entry = SyncEntryIn(
-        producer="prod", kind="note", source_id="s1", content="hello", schema_version=3
-    )
+    entry = SyncEntryIn(producer="prod", kind="note", source_id="s1", content="hello", schema_version=3)
     assert entry.schema_version == 3
 
 
@@ -85,9 +83,7 @@ def test_sync_entry_in_accepts_metadata_dict() -> None:
 
 def test_sync_entry_in_accepts_is_deleted_true() -> None:
     """SyncEntryIn accepts is_deleted=True."""
-    entry = SyncEntryIn(
-        producer="prod", kind="note", source_id="s1", content="", is_deleted=True
-    )
+    entry = SyncEntryIn(producer="prod", kind="note", source_id="s1", content="", is_deleted=True)
     assert entry.is_deleted is True
 
 

@@ -48,9 +48,7 @@ def _middleware(app: FastAPI) -> RateLimitMiddleware:
 @pytest.fixture
 async def rl_client():
     app = _build_app()
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://testserver"
-    ) as ac:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
         yield ac, app
 
 

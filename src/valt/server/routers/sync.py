@@ -282,17 +282,14 @@ async def sync_push(
     # Update tenant usage counters
     usage_result = await db.execute(
         text(
-            f'SELECT COUNT(*) AS entry_count, '
-            f'COALESCE(SUM(octet_length(content)), 0) AS storage_bytes '
+            f"SELECT COUNT(*) AS entry_count, "
+            f"COALESCE(SUM(octet_length(content)), 0) AS storage_bytes "
             f'FROM "{schema}".entries WHERE is_deleted = false'
         )
     )
     usage = usage_result.mappings().one()
     await db.execute(
-        text(
-            "UPDATE tenants SET entry_count = :entry_count, storage_bytes = :storage_bytes "
-            "WHERE id = :tenant_id"
-        ),
+        text("UPDATE tenants SET entry_count = :entry_count, storage_bytes = :storage_bytes WHERE id = :tenant_id"),
         {
             "tenant_id": auth.tenant_id,
             "entry_count": usage["entry_count"],
@@ -308,13 +305,15 @@ async def sync_push(
         "deleted": deleted,
     }
     if body.idempotency_key and req_hash:
-        db.add(SyncIdempotency(
-            tenant_id=auth.tenant_id,
-            key_id=auth.key_id,
-            idempotency_key=body.idempotency_key,
-            request_hash=req_hash,
-            response_json=response_data,
-        ))
+        db.add(
+            SyncIdempotency(
+                tenant_id=auth.tenant_id,
+                key_id=auth.key_id,
+                idempotency_key=body.idempotency_key,
+                request_hash=req_hash,
+                response_json=response_data,
+            )
+        )
 
     await db.commit()
 
@@ -422,47 +421,28 @@ async def sync_status(
     schema = await get_tenant_schema(db, auth.tenant_id)
 
     # Total non-deleted entries
-    total_result = await db.execute(
-        text(f"SELECT COUNT(*) FROM {schema}.entries WHERE is_deleted = false")
-    )
+    total_result = await db.execute(text(f"SELECT COUNT(*) FROM {schema}.entries WHERE is_deleted = false"))
     total_entries = total_result.scalar() or 0
 
     # Counts by producer
     producer_result = await db.execute(
-        text(
-            f"SELECT producer, COUNT(*) as cnt "
-            f"FROM {schema}.entries WHERE is_deleted = false "
-            f"GROUP BY producer"
-        )
+        text(f"SELECT producer, COUNT(*) as cnt FROM {schema}.entries WHERE is_deleted = false GROUP BY producer")
     )
-    entries_by_producer = {
-        row["producer"]: row["cnt"] for row in producer_result.mappings().all()
-    }
+    entries_by_producer = {row["producer"]: row["cnt"] for row in producer_result.mappings().all()}
 
     # Counts by kind
     kind_result = await db.execute(
-        text(
-            f"SELECT kind, COUNT(*) as cnt "
-            f"FROM {schema}.entries WHERE is_deleted = false "
-            f"GROUP BY kind"
-        )
+        text(f"SELECT kind, COUNT(*) as cnt FROM {schema}.entries WHERE is_deleted = false GROUP BY kind")
     )
-    entries_by_kind = {
-        row["kind"]: row["cnt"] for row in kind_result.mappings().all()
-    }
+    entries_by_kind = {row["kind"]: row["cnt"] for row in kind_result.mappings().all()}
 
     # Highest change_seq
-    max_seq_result = await db.execute(
-        text(f"SELECT COALESCE(MAX(change_seq), 0) FROM {schema}.entries")
-    )
+    max_seq_result = await db.execute(text(f"SELECT COALESCE(MAX(change_seq), 0) FROM {schema}.entries"))
     highest_change_seq = max_seq_result.scalar() or 0
 
     # Devices for this tenant
     device_result = await db.execute(
-        text(
-            "SELECT device_id, name, last_seen_at, created_at "
-            "FROM devices WHERE tenant_id = :tenant_id"
-        ),
+        text("SELECT device_id, name, last_seen_at, created_at FROM devices WHERE tenant_id = :tenant_id"),
         {"tenant_id": auth.tenant_id},
     )
     devices = [

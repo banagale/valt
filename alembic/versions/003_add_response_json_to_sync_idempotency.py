@@ -5,6 +5,7 @@ Revises: 002
 Create Date: 2026-04-02 00:00:02.000000
 
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence

@@ -65,10 +65,7 @@ async def search(
 
     # Get total count (without limit)
     count_result = await db.execute(
-        text(
-            f"SELECT COUNT(*) FROM {schema}.entries "
-            f"WHERE {where_clause}"
-        ),
+        text(f"SELECT COUNT(*) FROM {schema}.entries WHERE {where_clause}"),
         params,
     )
     total = count_result.scalar() or 0

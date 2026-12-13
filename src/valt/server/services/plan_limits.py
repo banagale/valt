@@ -54,9 +54,7 @@ async def check_push_limits(
     # the Tenant into this session (ApiKey.tenant is selectin), and an entity
     # query would hand back that stale pre-lock object.
     result = await db.execute(
-        select(Tenant.plan, Tenant.entry_count, Tenant.storage_bytes).where(
-            Tenant.id == tenant_id
-        )
+        select(Tenant.plan, Tenant.entry_count, Tenant.storage_bytes).where(Tenant.id == tenant_id)
     )
     tenant = result.one_or_none()
 
@@ -112,10 +110,7 @@ async def check_push_limits(
 
     # Check distinct producer count - only reject if the batch introduces NEW producers
     producer_result = await db.execute(
-        text(
-            f"SELECT DISTINCT producer FROM {schema_name}.entries "
-            f"WHERE is_deleted = false"
-        )
+        text(f"SELECT DISTINCT producer FROM {schema_name}.entries WHERE is_deleted = false")
     )
     existing_producers = {row[0] for row in producer_result.all()}
 

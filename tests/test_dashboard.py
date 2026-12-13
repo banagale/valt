@@ -85,6 +85,7 @@ def seeded_user_data() -> dict:
 
 def _build_user_and_tenant(user_data: dict | None) -> tuple[object | None, object | None]:
     from valt.server.models import Tenant, User
+
     if user_data is None:
         return None, None
     user = MagicMock(spec=User)
@@ -105,9 +106,11 @@ def _build_user_and_tenant(user_data: dict | None) -> tuple[object | None, objec
 def _make_scalar(value):
     result = MagicMock()
     result.scalar_one_or_none = MagicMock(return_value=value)
-    result.scalars = MagicMock(return_value=MagicMock(
-        all=MagicMock(return_value=[]),
-    ))
+    result.scalars = MagicMock(
+        return_value=MagicMock(
+            all=MagicMock(return_value=[]),
+        )
+    )
     # For the new _get_optional_user query that uses .one_or_none() on a join.
     result.one_or_none = MagicMock(
         return_value=value if value is None else (value, getattr(value, "_paired_tenant", None))
@@ -165,14 +168,16 @@ def _mock_db_for_login_then_settings(user_data: dict) -> Callable:
         user._paired_tenant = tenant  # consumed by _make_scalar.one_or_none
 
     db = MagicMock()
-    db.execute = AsyncMock(side_effect=[
-        _make_scalar(user),     # request 1, query 1: login user lookup
-        _make_scalar(tenant),   # request 1, query 2: tenant lookup
-        _make_scalar(user),     # request 2, query 1: _get_optional_user JOIN
-        _make_scalar(None),     # request 2, query 2: api keys SELECT (empty list)
-        _make_scalar(None),     # safety pad
-        _make_scalar(None),
-    ])
+    db.execute = AsyncMock(
+        side_effect=[
+            _make_scalar(user),  # request 1, query 1: login user lookup
+            _make_scalar(tenant),  # request 1, query 2: tenant lookup
+            _make_scalar(user),  # request 2, query 1: _get_optional_user JOIN
+            _make_scalar(None),  # request 2, query 2: api keys SELECT (empty list)
+            _make_scalar(None),  # safety pad
+            _make_scalar(None),
+        ]
+    )
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
 
@@ -212,19 +217,23 @@ def _mock_db_for_login_then_create_api_key(user_data: dict) -> Callable:
 
     def _make_keys_listing_result():
         result = MagicMock()
-        result.scalars = MagicMock(return_value=MagicMock(
-            all=MagicMock(return_value=[created["api_key"]] if "api_key" in created else []),
-        ))
+        result.scalars = MagicMock(
+            return_value=MagicMock(
+                all=MagicMock(return_value=[created["api_key"]] if "api_key" in created else []),
+            )
+        )
         return result
 
     db = MagicMock()
-    db.execute = AsyncMock(side_effect=[
-        _make_scalar(user),     # request 1, query 1: login user lookup
-        _make_scalar(tenant),   # request 1, query 2: tenant lookup
-        _make_scalar(user),     # request 2, query 1: _get_optional_user JOIN
-        _make_keys_listing_result(),  # request 2, query 2: ApiKey list (lazy)
-        _make_scalar(None),     # safety pad
-    ])
+    db.execute = AsyncMock(
+        side_effect=[
+            _make_scalar(user),  # request 1, query 1: login user lookup
+            _make_scalar(tenant),  # request 1, query 2: tenant lookup
+            _make_scalar(user),  # request 2, query 1: _get_optional_user JOIN
+            _make_keys_listing_result(),  # request 2, query 2: ApiKey list (lazy)
+            _make_scalar(None),  # safety pad
+        ]
+    )
 
     def _add(obj):
         # Capture the ApiKey the handler creates so the listing query can
@@ -387,8 +396,7 @@ async def test_post_login_with_valid_credentials_sets_cookie(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -410,8 +418,7 @@ async def test_post_login_with_invalid_password(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": "definitely-not-the-password"},
+            data={"email": seeded_user_data["email"], "password": "definitely-not-the-password"},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -437,15 +444,11 @@ async def test_post_login_rejects_missing_origin(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             # NO Origin / Referer headers
             follow_redirects=False,
         )
-        assert resp.status_code == 403, (
-            f"expected 403 Forbidden (CSRF) but got {resp.status_code}: "
-            f"{resp.text[:200]}"
-        )
+        assert resp.status_code == 403, f"expected 403 Forbidden (CSRF) but got {resp.status_code}: {resp.text[:200]}"
     finally:
         app.dependency_overrides.pop(get_db, None)
 
@@ -461,15 +464,11 @@ async def test_post_login_rejects_cross_origin(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "https://evil.example.com"},
             follow_redirects=False,
         )
-        assert resp.status_code == 403, (
-            f"expected 403 Forbidden (CSRF) but got {resp.status_code}: "
-            f"{resp.text[:200]}"
-        )
+        assert resp.status_code == 403, f"expected 403 Forbidden (CSRF) but got {resp.status_code}: {resp.text[:200]}"
     finally:
         app.dependency_overrides.pop(get_db, None)
 
@@ -484,8 +483,7 @@ async def test_login_for_unknown_email(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": "nobody-exists@example.com",
-                  "password": "anything-here-1234"},
+            data={"email": "nobody-exists@example.com", "password": "anything-here-1234"},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -516,8 +514,7 @@ async def test_session_cookie_not_secure_when_disabled(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -525,8 +522,7 @@ async def test_session_cookie_not_secure_when_disabled(
         set_cookie_header = resp.headers.get("set-cookie", "")
         assert "valt_session" in set_cookie_header
         assert "Secure" not in set_cookie_header, (
-            f"cookie marked Secure with SESSION_COOKIE_SECURE=false; raw "
-            f"header: {set_cookie_header!r}"
+            f"cookie marked Secure with SESSION_COOKIE_SECURE=false; raw header: {set_cookie_header!r}"
         )
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -545,8 +541,7 @@ async def test_session_cookie_secure_when_enabled(
     try:
         resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -579,7 +574,7 @@ async def test_session_cookie_secure_when_enabled(
     ("secure_value", "expected_settings_status"),
     [
         ("false", 200),  # cookie sent → settings authorizes → 200
-        ("true", 302),   # cookie withheld over HTTP → bounce to /cloud/login
+        ("true", 302),  # cookie withheld over HTTP → bounce to /cloud/login
     ],
 )
 async def test_login_then_settings_round_trip_respects_cookie_secure(
@@ -604,8 +599,7 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
     try:
         login_resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -613,9 +607,7 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
         # Login succeeded server-side regardless of Secure setting; cookie
         # delivery to the next request is what differs.
 
-        settings_resp = await dashboard_client.get(
-            "/cloud/settings", follow_redirects=False
-        )
+        settings_resp = await dashboard_client.get("/cloud/settings", follow_redirects=False)
         assert settings_resp.status_code == expected_settings_status, (
             f"GET /cloud/settings returned {settings_resp.status_code} for "
             f"SESSION_COOKIE_SECURE={secure_value}; expected "
@@ -673,8 +665,7 @@ async def test_create_api_key_returns_partial_with_new_key(
     try:
         login_resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -694,12 +685,9 @@ async def test_create_api_key_returns_partial_with_new_key(
         # secrets.token_hex + ApiKey insert path, not just that some
         # HTML came back.
         assert "vlt_" in body, (
-            f"response did not contain a generated vlt_ key — handler "
-            f"may not have executed. Body: {body[:300]}"
+            f"response did not contain a generated vlt_ key — handler may not have executed. Body: {body[:300]}"
         )
-        assert "example key" in body, (
-            f"response did not echo the submitted key name. Body: {body[:300]}"
-        )
+        assert "example key" in body, f"response did not echo the submitted key name. Body: {body[:300]}"
 
         # Persistence assertions: the handler must actually add, commit,
         # and refresh the new ApiKey. Without these, a regression that
@@ -726,14 +714,11 @@ async def test_create_api_key_rejects_missing_origin(
     """
     os.environ["SESSION_COOKIE_SECURE"] = "false"
     get_settings.cache_clear()
-    app.dependency_overrides[get_db] = _mock_db_for_login_then_create_api_key(
-        seeded_user_data
-    )
+    app.dependency_overrides[get_db] = _mock_db_for_login_then_create_api_key(seeded_user_data)
     try:
         login_resp = await dashboard_client.post(
             "/cloud/login",
-            data={"email": seeded_user_data["email"],
-                  "password": seeded_user_data["password"]},
+            data={"email": seeded_user_data["email"], "password": seeded_user_data["password"]},
             headers={"Origin": "http://testserver"},
             follow_redirects=False,
         )
@@ -745,8 +730,7 @@ async def test_create_api_key_rejects_missing_origin(
             # NO Origin / Referer headers
         )
         assert create_resp.status_code == 403, (
-            f"expected 403 (CSRF) but got {create_resp.status_code}: "
-            f"{create_resp.text[:200]}"
+            f"expected 403 (CSRF) but got {create_resp.status_code}: {create_resp.text[:200]}"
         )
     finally:
         app.dependency_overrides.pop(get_db, None)
