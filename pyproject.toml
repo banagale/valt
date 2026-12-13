@@ -4,8 +4,8 @@ version = "0.1.0"
 description = "Cloud sync platform for CLI tools"
 readme = "README.md"
 requires-python = ">=3.13"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "FSL-1.1-MIT"
+license-files = ["LICENSE.md"]
 keywords = ["sync", "cli", "self-hosted", "fastapi", "postgresql", "sdk"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -13,7 +13,6 @@ classifiers = [
     "Environment :: Web Environment",
     "Framework :: FastAPI",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
