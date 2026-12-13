@@ -3,7 +3,7 @@
 **Date:** 2026-04-02
 **Status:** Draft, revision 2 (post external review)
 
-> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies and a total request-size cap, tombstone and account purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
+> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies, tombstone and account purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
 
 ---
 
@@ -104,20 +104,18 @@ Extracted from Contextify Cloud with Valt-specific branding:
 ```
 POST /api/v1/sync/push
   - Accepts array of entries (producer, kind, source_id, content, metadata, schema_version)
-  - Idempotent via (producer, source_id) + content_hash
+  - Identifies entries by (producer, source_id)
   - Server assigns change_seq on insert/update
   - All-or-nothing batch: entire push succeeds or fails atomically.
     If any entry fails validation (size limit, missing fields), the entire batch is rejected.
   - Duplicate (producer, source_id) within a single batch: rejected as invalid (400).
-  - Conflict rule: if (producer, source_id) exists and content_hash differs,
-    server overwrites (last-write-wins by server receive order). version increments.
-  - No-op rule: if (producer, source_id) exists and content_hash matches,
-    server returns "skipped". Does NOT bump version or change_seq.
-  - Deletes: client sends is_deleted=true. Server sets deleted_at, increments
-    change_seq so tombstone appears in pull feed.
+  - Existing live entries are overwritten when content, kind, metadata, or
+    schema_version changes. version and change_seq advance.
+  - Identical live entries and repeated tombstones are skipped.
+  - A soft delete stores the incoming kind and advances change_seq so the
+    tombstone appears in the pull feed.
   - Returns {created: N, updated: N, skipped: N, deleted: N}
-  - Request size cap: 5MB. Per-entry size cap: 1MB. Max batch: 1000 entries.
-  - Supports gzip request body (Content-Encoding: gzip).
+  - Accepts uncompressed JSON. See the push limits below.
 
 GET  /api/v1/sync/pull?cursor=<change_seq>&producers=<csv>&kinds=<csv>&limit=100
   - Cursor is change_seq (BIGINT), not a timestamp
@@ -137,11 +135,18 @@ GET  /api/v1/sync/status
 
 **Ordering guarantee:** `change_seq` is assigned by a PostgreSQL SEQUENCE at INSERT/UPDATE time. It is strictly monotonic within a tenant schema. Clients can rely on "all changes with seq > my_cursor" being complete and ordered.
 
-**Conflict resolution (v1):** Last-write-wins by server receive order. When a push updates an existing entry (same producer + source_id), the server overwrites content/metadata, increments version and change_seq. No merge. This is sufficient for bloon's single-user sequential-edit pattern.
+**Conflict resolution (v1).** Last-write-wins by server receive order. When a push updates an existing entry, the server stores the incoming content, kind, metadata and schema version and increments version and change_seq. A kind change is visible in pulls for the new kind.
 
 **Tombstone retention:** Deleted entries remain in the change feed (is_deleted=true) for the tenant's retention period. After that, a background job hard-purges them. Clients that haven't synced within the retention window must do a full resync (cursor=0).
 
-**Batch atomicity:** Push is all-or-nothing. If any entry in the batch fails validation (missing required fields, exceeds size cap, invalid producer/kind format), the entire batch is rejected with a 400 response listing the specific validation errors. No entries are written. This makes client retry logic trivial: retry the entire batch. The idempotency key + content_hash ensures retries of already-processed entries are skipped.
+**Batch atomicity.** Push rejects an invalid batch before writing entries. Invalid decoded fields and batch or entry size violations return `422`. Decoded strings cannot contain U+0000, including metadata keys and string values and the idempotency key. A raw body over its limit returns `413` before JSON parsing. Duplicate identities in a batch return `400`. An idempotency key can replay the original response for an identical request.
+
+| Push setting | Default | Measured size |
+|--------------|---------|---------------|
+| `SYNC_MAX_REQUEST_BYTES` | 10,485,760 (10 MiB) | Raw HTTP body bytes per push |
+| `SYNC_MAX_BATCH_SIZE` | 1,000 | Entries per push |
+| `SYNC_MAX_CONTENT_BYTES` | 1,048,576 (1 MiB) | UTF-8 bytes of decoded content per entry |
+| `SYNC_MAX_METADATA_BYTES` | 65,536 (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, without forced ASCII escaping. Null counts as zero bytes. |
 
 ### Search (API key auth)
 ```
@@ -236,7 +241,7 @@ The CLI is the reference client. Tool integrations (like bloon) use it as a libr
 
 ### API security
 - Rate limiting: auth endpoints (10/min), sync push (60/min), sync pull (120/min), search (30/min)
-- Request size limits: 5MB per push request, 1MB per entry
+- Configurable raw-body, batch, content, and metadata limits on sync push
 - CORS with configurable allowed origins
 - Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
 - Docker: `no-new-privileges: true`

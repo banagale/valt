@@ -725,10 +725,17 @@ No separate auth file for v1. The API key is the only credential. When browser-b
 
 ### Push semantics
 
-- Entries are deduplicated by `(producer, source_id)` + `content_hash`
-- Same content = skip, different content = update (last-write-wins)
+- `(producer, source_id)` identifies an entry. A changed kind, content, metadata, or schema version updates an existing live entry. Identical live entries are skipped.
+- Soft deletes store the incoming kind. Repeated tombstones are skipped. A live push resurrects a tombstone with the incoming kind.
 - `idempotency_key` for safe retries of entire batches
-- Max 1,000 entries per batch
+- U+0000 in decoded strings, including metadata keys and nested values or the idempotency key, returns `422` (`ValtValidationError`). A batch, content, or metadata limit violation also returns `422`. An oversized raw body returns `413` (`ValtError`).
+
+| Server setting | Default | Measured size |
+|----------------|---------|---------------|
+| `SYNC_MAX_REQUEST_BYTES` | 10,485,760 (10 MiB) | Raw HTTP body bytes per push, including JSON escaping |
+| `SYNC_MAX_BATCH_SIZE` | 1,000 | Entries per push |
+| `SYNC_MAX_CONTENT_BYTES` | 1,048,576 (1 MiB) | UTF-8 bytes of decoded content per entry |
+| `SYNC_MAX_METADATA_BYTES` | 65,536 (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, without forced ASCII escaping. Null counts as zero bytes. |
 
 ### Pull semantics
 
@@ -736,6 +743,7 @@ No separate auth file for v1. The API key is the only credential. When browser-b
 - `has_more` flag for pagination
 - Tombstones (`is_deleted: true`) included so clients observe deletes
 - Filters: `producers`, `kinds`
+- A kind change is visible in pulls for the new kind.
 
 ### Pagination: `iter_pull` is the primary primitive
 

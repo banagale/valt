@@ -192,16 +192,24 @@ All sync endpoints require API key authentication.
 Push a batch of entries. The entire batch is applied atomically.
 
 **Limits**
-- Max 1,000 entries per batch
-- Max 1 MB per entry content
-- The server enforces no total request-body cap and does not accept compressed bodies; set a body-size limit on your reverse proxy.
+
+All limits are inclusive and configurable with positive integers on the server.
+
+| Setting | Default | Measured size |
+|---------|---------|---------------|
+| `SYNC_MAX_REQUEST_BYTES` | 10,485,760 (10 MiB) | Raw HTTP body bytes, including the JSON envelope and escaping |
+| `SYNC_MAX_BATCH_SIZE` | 1,000 | Entries per push |
+| `SYNC_MAX_CONTENT_BYTES` | 1,048,576 (1 MiB) | UTF-8 bytes of the decoded content string per entry |
+| `SYNC_MAX_METADATA_BYTES` | 65,536 (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, with no extra whitespace or forced ASCII escaping. Null counts as zero bytes. |
+
+Use uncompressed JSON. The request limit applies before JSON parsing, including when the push body is streamed without a declared size.
 
 **Request body**
 ```json
 {
   "entries": [
     {
-      "producer": "bloon",
+      "producer": "example",
       "kind": "task",
       "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
@@ -221,12 +229,14 @@ Push a batch of entries. The entire batch is applied atomically.
 | `producer` | string | Yes | Tool namespace (e.g. `bloon`, `contextify`) |
 | `kind` | string | Yes | Record type within producer (e.g. `task`, `config`) |
 | `source_id` | string | Yes | Client-assigned unique ID for this record |
-| `content` | string | Yes | JSON-serializable content (TEXT, max 1 MB) |
+| `content` | string | Yes | Content stored as text, subject to the per-entry UTF-8 byte limit |
 | `metadata` | object | No | Tool-specific filterable fields (JSONB) |
 | `schema_version` | integer | No | Client content schema version (default: 1) |
 | `is_deleted` | boolean | No | Send `true` to soft-delete the entry |
 
-**Idempotency:** If `(producer, source_id)` already exists and its content, `metadata` and `schema_version` all match the stored row, the entry is skipped. If any of them differs, or the stored row is a tombstone and the pushed entry is live, the entry is updated (last-write-wins). Retrying a batch is safe.
+The decoded strings in `producer`, `kind`, `source_id`, `content`, `idempotency_key`, and metadata keys and values at any depth must be free of U+0000. Literal backslash text such as `\u0000` is allowed.
+
+**Entry identity.** An entry is identified by `(producer, source_id)`. A live push is skipped when its content, `metadata`, `schema_version`, and `kind` match the stored live row. A change to any of those fields or a resurrection updates the row, increments its version, and advances its change sequence. A soft delete stores the incoming kind. A repeated tombstone is skipped.
 
 **Response 200**
 ```json
@@ -240,16 +250,19 @@ Push a batch of entries. The entire batch is applied atomically.
 
 **Status codes**
 - `200` OK
-- `400` Validation error (batch too large, missing fields, duplicate source_id in batch)
+- `400` Duplicate `(producer, source_id)` pair in the batch
 - `401` Invalid API key
 - `409` `idempotency_key` reused with a different request body
-- `422` Malformed body (wrong types, over-length fields)
+- `413` Raw push body exceeds `SYNC_MAX_REQUEST_BYTES`
+- `422` Invalid body, including U+0000, too many entries, or content or metadata over its limit. Entry errors include the field and zero-based entry index in `detail[].loc`.
 
 ---
 
 ### GET /api/v1/sync/pull
 
 Pull entries using a cursor (change sequence number). Returns entries ordered by `change_seq` ascending.
+
+A kind change moves the entry into its new `kinds` filter. Pulling only the old kind does not return that change.
 
 **Query parameters**
 
