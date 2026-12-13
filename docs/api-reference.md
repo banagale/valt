@@ -4,7 +4,7 @@ Base URL: your self-hosted server, e.g. `https://valt.example.com`
 
 All API endpoints are under `/api/v1/`. Requests and responses are JSON. `GET /` redirects to the dashboard login at `/cloud/login`. With `ENABLE_DOCS=true` the server also serves the generated OpenAPI schema at `/openapi.json` and interactive docs at `/docs` and `/redoc`; they are off by default.
 
-Every response carries an `X-Request-ID` header: the value the client sent in that header, or a new UUID. Quote it when reporting a problem; the SDK puts it on every exception as `request_id`.
+Every response carries an `X-Request-ID` header with the value the client sent or a new UUID. Quote it when reporting a problem. SDK errors carry the response header as `request_id` when available.
 
 ---
 
@@ -540,7 +540,7 @@ Return account and tenant metadata as JSON. This is not a full data export. The 
 
 ## Error Format
 
-All errors return JSON with a `detail` field:
+API errors return JSON with a `detail` field. An unexpected API failure returns HTTP `500` with `{"detail": "Internal Server Error"}`. Dashboard errors can use a browser response with the same `X-Request-ID` header.
 
 ```json
 {

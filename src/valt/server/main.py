@@ -6,10 +6,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -101,7 +101,13 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(RateLimitMiddleware)
-    app.add_middleware(RequestIDMiddleware)
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, exc: Exception) -> Response:
+        detail = "Internal Server Error"
+        if request.url.path.startswith("/api/v1/"):
+            return JSONResponse({"detail": detail}, status_code=500)
+        return PlainTextResponse(detail, status_code=500)
 
     # The dashboard is the only browser entry point.
     @app.get("/", include_in_schema=False)
@@ -149,8 +155,8 @@ def build_asgi_app(app: FastAPI) -> ASGIApp:
     """Wrap the FastAPI app in the outer layers the server runs behind.
 
     Order, outermost first: trusted proxy headers (only when
-    TRUSTED_PROXY_IPS is set), the response security policy, then the
-    FastAPI app with its own middleware. The policy sees the scheme the
+    TRUSTED_PROXY_IPS is set), the response security policy, request IDs,
+    then the FastAPI app with its own middleware. The policy sees the scheme the
     proxy layer settled on, and covers every response the app produces.
 
     Forwarded headers are honoured only from the peers in TRUSTED_PROXY_IPS.
@@ -168,7 +174,7 @@ def build_asgi_app(app: FastAPI) -> ASGIApp:
         if path
     ]
     asgi: ASGIApp = SecurityHeadersMiddleware(
-        app,
+        RequestIDMiddleware(app),
         docs_paths=docs_paths,
         docs_policy=docs_csp(inline_script_hashes(_docs_pages(app))),
     )
