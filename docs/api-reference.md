@@ -2,17 +2,27 @@
 
 Base URL: your self-hosted server, e.g. `https://valt.example.com`
 
-All API endpoints are under `/api/v1/`.
+All API endpoints are under `/api/v1/`. Requests and responses are JSON. `GET /` redirects to the dashboard login at `/cloud/login`. With `ENABLE_DOCS=true` the server also serves the generated OpenAPI schema at `/openapi.json` and interactive docs at `/docs` and `/redoc`; they are off by default.
+
+Every response carries an `X-Request-ID` header: the value the client sent in that header, or a new UUID. Quote it when reporting a problem; the SDK puts it on every exception as `request_id`.
 
 ---
 
 ## Authentication
 
-Valt has two authentication methods:
+Valt accepts two kinds of credential. Each route takes exactly one kind.
 
-### API Key (for CLI and tool integrations)
+| Credential | Routes | How to send it |
+|---|---|---|
+| API key | `/api/v1/sync/*`, `/api/v1/search` | `Authorization: Bearer vlt_<key_id>_<secret>` |
+| Session token (JWT) | `/api/v1/auth/api-keys*`, `/api/v1/account*` | `Authorization: Bearer <jwt>`, or the `valt_session` cookie |
+| None | `/api/v1/health`, `/api/v1/auth/register`, `/api/v1/auth/login` | |
 
-API keys authenticate sync and search requests. Include the key in the `Authorization` header:
+A session token does not work on the sync and search routes, and an API key does not work on the session routes.
+
+### API key (tools and the CLI)
+
+API keys authenticate sync and search requests:
 
 ```
 Authorization: Bearer vlt_<key_id>_<secret>
@@ -21,22 +31,49 @@ Authorization: Bearer vlt_<key_id>_<secret>
 Key format: `vlt_` prefix, 16-hex key ID, underscore, 24-hex secret. Example:
 
 ```
-Authorization: Bearer vlt_a1b2c3d4e5f60708_9a8b7c6d5e4f3a2b1c0d
+Authorization: Bearer vlt_a1b2c3d4e5f60708_9a8b7c6d5e4f3a2b1c0d9e8f
 ```
 
-Generate keys in the dashboard at `/cloud/settings` or via the API.
+Create keys in the dashboard at `/cloud/settings` or with [`POST /api/v1/auth/api-keys`](#post-apiv1authapi-keys). A key works until it is revoked or its account is deleted. A missing header, a malformed key, or a revoked, unknown or deactivated key returns `401`.
 
-### JWT Cookie (for dashboard and account management)
+### Session token (JWT Bearer or cookie)
 
-Dashboard sessions use an httponly cookie set on login. For API calls that require JWT auth, the token is also returned in the login response body and can be sent as a Bearer token:
+[Register](#post-apiv1authregister) and [login](#post-apiv1authlogin) return a session token in the response body and also set it as the `valt_session` cookie. Send the token from the body as a Bearer header from scripts and other non-browser clients:
 
+```bash
+TOKEN=$(curl -fsS https://valt.example.com/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email": "user@example.test", "password": "example-password"}' | jq -r .access_token)
+curl -fsS https://valt.example.com/api/v1/account -H "Authorization: Bearer $TOKEN"
 ```
-Authorization: Bearer <jwt_token>
-```
 
-JWT tokens expire after 24 hours by default (configurable via `JWT_TOKEN_EXPIRE_HOURS`). Changing the account password ends every existing session, including the one that made the change; log in again for a new token.
+- **Token.** An HS256 JWT signed with the server's `API_SECRET_KEY`, carrying the user ID (`sub`), `tenant_id`, `token_version` and `exp`. Every claim is required.
+- **Lifetime.** `JWT_TOKEN_EXPIRE_HOURS` (default 24 hours). There are no refresh tokens: log in again when the token expires.
+- **Cookie.** `valt_session`, `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` equal to the token lifetime, and `Secure` unless `SESSION_COOKIE_SECURE=false`.
+- **Which one is used.** A Bearer header that does not start with `vlt_` takes precedence: the cookie is then ignored, and an invalid Bearer token returns `401` rather than falling back to the cookie. Without such a header the cookie is used. With neither, the request gets `401 Not authenticated`.
+- **Refused tokens.** A token with a bad signature, an expired or missing claim, an inactive or deleted user or tenant, or an old `token_version` returns `401`.
+- **Revocation.** Changing the account password increments the user's `token_version`, which ends every existing session, the caller's included. Deleting the account ends them too. There is no logout endpoint in the API; the dashboard's sign-out only clears the browser cookie, so a token copied out of a response stays valid until it expires or the password changes.
 
-**Same-origin check.** API-key creation and revocation and account update and deletion change state. When such a request is authenticated by the session cookie, it must carry an `Origin` (or `Referer`) that is the server's own origin or is listed in `ALLOWED_ORIGINS`; otherwise it gets `403 CSRF validation failed`. A request authenticated by a Bearer JWT is not checked, because browsers never attach that header on their own. An invalid Bearer token is refused with `401`; it does not fall back to the cookie. An API key (`vlt_...`) is not a session and cannot call these routes.
+### Cross-site request protection (CSRF)
+
+A browser attaches the session cookie to requests that other sites trigger, so every state-changing request authenticated by the cookie must prove it comes from a trusted page. The rule:
+
+1. Valt takes the request's `Origin` header. Without one, it takes the scheme and host of the `Referer` header.
+2. That origin must equal the request's own origin (scheme, host and port as Valt received them) or exactly match an entry in `ALLOWED_ORIGINS`.
+3. Otherwise the request fails with `403 CSRF validation failed`. A request with neither header also fails.
+
+Which requests are checked:
+
+| Requests | Checked |
+|---|---|
+| `POST /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{id}`, `PATCH /api/v1/account`, `DELETE /api/v1/account` authenticated by the cookie | Yes |
+| The same routes authenticated by a Bearer JWT | No: browsers never add that header on their own, so a cross-site page cannot make a request carry it |
+| Every dashboard form submission: `POST /cloud/login`, `POST /cloud/register`, `POST /cloud/logout`, `POST /cloud/settings/api-keys`, `DELETE /cloud/settings/api-keys/{id}` | Always, signed in or not |
+| `GET` requests and API-key routes | No |
+
+Behind a reverse proxy that terminates TLS, Valt receives plain `http` unless the proxy is listed in `TRUSTED_PROXY_IPS`, so the public `https://` origin must be listed in `ALLOWED_ORIGINS` (see [Proxy trust](deployment.md#4-proxy-trust-trusted_proxy_ips)). CLI and SDK clients use API keys and are not affected.
+
+`ALLOWED_ORIGINS` is also the CORS allowlist, with credentials allowed, so list only origins that serve Valt.
 
 ---
 
@@ -44,7 +81,7 @@ JWT tokens expire after 24 hours by default (configurable via `JWT_TOKEN_EXPIRE_
 
 ### GET /api/v1/health
 
-Check server health. No authentication required.
+Report that the API process is up, and its version. No authentication required. It does not check the database.
 
 **Response 200**
 ```json
@@ -67,8 +104,8 @@ The email is validated and stored with the whole address lowercased, so an addre
 **Request body**
 ```json
 {
-  "email": "user@example.com",
-  "password": "mysecretpassword"
+  "email": "user@example.test",
+  "password": "example-password"
 }
 ```
 
@@ -80,26 +117,26 @@ The email is validated and stored with the whole address lowercased, so an addre
 }
 ```
 
-Passwords must be 8 to 72 bytes (UTF-8); anything else returns `422`.
-
-Also sets an httponly session cookie.
+Passwords must be 8 to 72 bytes (UTF-8). The new account gets its own tenant, and the response signs it in: the body carries a [session token](#session-token-jwt-bearer-or-cookie) and the `valt_session` cookie is set.
 
 **Status codes**
 - `201` Created
 - `403` Registration closed (an account exists and `REGISTRATION_ENABLED` is not `true`)
 - `409` Email already registered
+- `422` Invalid email address or password length
+- `429` [Rate limit](#rate-limits) exceeded
 
 ---
 
 ### POST /api/v1/auth/login
 
-Authenticate and get a JWT.
+Authenticate and get a [session token](#session-token-jwt-bearer-or-cookie). The email is matched case-insensitively.
 
 **Request body**
 ```json
 {
-  "email": "user@example.com",
-  "password": "mysecretpassword"
+  "email": "user@example.test",
+  "password": "example-password"
 }
 ```
 
@@ -111,23 +148,25 @@ Authenticate and get a JWT.
 }
 ```
 
-Also sets an httponly session cookie.
+Also sets the `valt_session` cookie.
 
 **Status codes**
 - `200` OK
 - `401` Invalid credentials
 - `403` Account deactivated
+- `422` Malformed body or email address
+- `429` [Rate limit](#rate-limits) exceeded
 
 ---
 
 ### POST /api/v1/auth/api-keys
 
-Create a new API key. Requires JWT auth.
+Create a new API key. Requires a session token; a cookie-authenticated request must pass the [CSRF check](#cross-site-request-protection-csrf).
 
 **Request body**
 ```json
 {
-  "name": "MacBook Pro"
+  "name": "laptop"
 }
 ```
 
@@ -136,25 +175,26 @@ Create a new API key. Requires JWT auth.
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
   "key_id": "a1b2c3d4e5f60708",
-  "name": "MacBook Pro",
+  "name": "laptop",
   "created_at": "2026-04-01T12:00:00Z",
   "last_used_at": null,
-  "full_key": "vlt_a1b2c3d4e5f60708_9a8b7c6d5e4f3a2b1c0d"
+  "full_key": "vlt_a1b2c3d4e5f60708_9a8b7c6d5e4f3a2b1c0d9e8f"
 }
 ```
 
-The `full_key` is only returned once at creation time. Store it securely.
+`name` is 1 to 255 characters. The `full_key` is only returned once, and the response carries `Cache-Control: no-store`. Store it securely.
 
 **Status codes**
 - `201` Created
 - `401` Not authenticated
 - `403` CSRF validation failed (cookie sessions only)
+- `422` Missing or invalid `name`
 
 ---
 
 ### GET /api/v1/auth/api-keys
 
-List all active API keys for your account. Requires JWT auth.
+List all active API keys for your account. Requires a session token.
 
 **Response 200**
 ```json
@@ -162,7 +202,7 @@ List all active API keys for your account. Requires JWT auth.
   {
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "key_id": "a1b2c3d4e5f60708",
-    "name": "MacBook Pro",
+    "name": "laptop",
     "created_at": "2026-04-01T12:00:00Z",
     "last_used_at": "2026-04-02T09:15:00Z"
   }
@@ -171,25 +211,32 @@ List all active API keys for your account. Requires JWT auth.
 
 The secret portion of the key is never returned after creation.
 
+**Status codes**
+- `200` OK
+- `401` Not authenticated
+
 ---
 
 ### DELETE /api/v1/auth/api-keys/{id}
 
-Revoke an API key. Requires JWT auth.
+Revoke an API key. Requires a session token; a cookie-authenticated request must pass the [CSRF check](#cross-site-request-protection-csrf). Requests that use the key afterwards get `401`.
 
-**Path parameter:** `id` is the key UUID (from the list response).
+**Path parameter:** `id` is the key UUID (from the list response), not the `key_id`.
 
 **Response 204** No content.
 
 **Status codes**
 - `204` Revoked
-- `404` Key not found
+- `401` Not authenticated
+- `403` CSRF validation failed (cookie sessions only)
+- `404` Key not found in your account
+- `422` `id` is not a UUID
 
 ---
 
 ## Sync
 
-All sync endpoints require API key authentication.
+All sync endpoints require an [API key](#api-key-tools-and-the-cli).
 
 ### POST /api/v1/sync/push
 
@@ -226,23 +273,25 @@ Use uncompressed JSON. The request limit applies before JSON parsing, including 
 }
 ```
 
-`idempotency_key` (optional, max 255 characters) makes retries safe across requests: repeating a push with the same key and the same body returns the original response without applying it again; the same key with a different body returns `409`.
+`idempotency_key` (optional, max 255 characters) makes retries safe across requests: repeating a push with the same key and the same body returns the original response without applying it again; the same key with a different body returns `409`. Keys are scoped to the API key that sent them.
 
 Operators can [prune old idempotency records](deployment.md#account-deletion-and-maintenance). The prune command defaults to 30 days of retention. After a record is pruned, reusing its key processes a new push without replaying the prior response or rejecting a different body based on the previous use.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `producer` | string | Yes | Tool namespace (e.g. `bloon`, `contextify`) |
-| `kind` | string | Yes | Record type within producer (e.g. `task`, `config`) |
-| `source_id` | string | Yes | Client-assigned unique ID for this record |
-| `content` | string | Yes | Content stored as text, subject to the per-entry UTF-8 byte limit |
-| `metadata` | object | No | Tool-specific filterable fields (JSONB) |
+| `producer` | string, 1-100 characters | Yes | Tool namespace (e.g. `example`) |
+| `kind` | string, 1-100 characters | Yes | Record type within producer (e.g. `task`, `config`) |
+| `source_id` | string, 1-255 characters | Yes | Client-assigned unique ID for this record |
+| `content` | string | Yes | Content stored as text, subject to the per-entry UTF-8 byte limit. Serialize structured data yourself (for example as JSON text). |
+| `metadata` | object | No | Tool-specific JSON object, stored as JSONB and returned as sent. The API has no metadata filter. An empty object is stored and returned as `null`. |
 | `schema_version` | integer | No | Client content schema version (default: 1) |
 | `is_deleted` | boolean | No | Send `true` to soft-delete the entry |
 
 The decoded strings in `producer`, `kind`, `source_id`, `content`, `idempotency_key`, and metadata keys and values at any depth must be free of U+0000. Literal backslash text such as `\u0000` is allowed.
 
-**Entry identity.** An entry is identified by `(producer, source_id)`. A live push is skipped when its content, `metadata`, `schema_version`, and `kind` match the stored live row. A change to any of those fields or a resurrection updates the row, increments its version, and advances its change sequence. A soft delete stores the incoming kind. A repeated tombstone is skipped.
+**Entry identity.** An entry is identified by `(producer, source_id)`. A live push is skipped when its content, `metadata`, `schema_version`, and `kind` match the stored live row. A change to any of those fields or a resurrection updates the row, increments its version, and advances its change sequence. A soft delete stores the incoming kind and keeps the stored content. A repeated tombstone is skipped. A tombstone for an entry the server has never seen is stored as a new deleted entry and counted in `deleted`.
+
+Pushes for one account are applied one at a time, so `change_seq` values become visible in order. The push response does not return a cursor; call `GET /api/v1/sync/status` for the current `highest_change_seq`.
 
 **Response 200**
 ```json
@@ -257,10 +306,11 @@ The decoded strings in `producer`, `kind`, `source_id`, `content`, `idempotency_
 **Status codes**
 - `200` OK
 - `400` Duplicate `(producer, source_id)` pair in the batch
-- `401` Invalid API key
+- `401` Missing, malformed or revoked API key
 - `409` `idempotency_key` reused with a different request body
 - `413` Raw push body exceeds `SYNC_MAX_REQUEST_BYTES`
-- `422` Invalid body, including U+0000, too many entries, or content or metadata over its limit. Entry errors include the field and zero-based entry index in `detail[].loc`.
+- `422` Invalid body, including U+0000, too many entries, or content or metadata over its limit. Entry errors include the field and zero-based entry index in `detail[].loc`; push validation errors never echo the submitted values.
+- `429` [Rate limit](#rate-limits) exceeded
 
 ---
 
@@ -281,7 +331,7 @@ A kind change moves the entry into its new `kinds` filter. Pulling only the old 
 
 **Example**
 ```
-GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
+GET /api/v1/sync/pull?cursor=0&producers=example&kinds=task&limit=100
 ```
 
 **Response 200**
@@ -291,7 +341,7 @@ GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
     {
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "change_seq": 42,
-      "producer": "bloon",
+      "producer": "example",
       "kind": "task",
       "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
@@ -308,22 +358,28 @@ GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
 }
 ```
 
-Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. If no entries are returned, `next_cursor` equals the cursor you sent.
+Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. If no entries are returned, `next_cursor` equals the cursor you sent. The cursor is account-wide, so it has gaps when you filter; always continue from the returned `next_cursor`.
 
 Tombstones (`is_deleted: true`) are included so your client can observe deletes. The server does not purge tombstones, so a client that has been offline for a long time can still resume from its saved cursor.
+
+**Status codes**
+- `200` OK
+- `401` Missing, malformed or revoked API key
+- `422` `cursor` below 0 or `limit` outside 1-1000
+- `429` [Rate limit](#rate-limits) exceeded
 
 ---
 
 ### GET /api/v1/sync/status
 
-Get aggregate sync statistics for your account.
+Get aggregate sync statistics for your account. Counts cover live entries only; `highest_change_seq` covers tombstones too.
 
 **Response 200**
 ```json
 {
   "total_entries": 150,
   "entries_by_producer": {
-    "bloon": 150
+    "example": 150
   },
   "entries_by_kind": {
     "task": 120,
@@ -333,13 +389,17 @@ Get aggregate sync statistics for your account.
 }
 ```
 
+**Status codes**
+- `200` OK
+- `401` Missing, malformed or revoked API key
+
 ---
 
 ## Search
 
 ### GET /api/v1/search
 
-Full-text search across all your entries using PostgreSQL FTS. Requires API key auth.
+Full-text search across your live (non-deleted) entries using PostgreSQL full-text search with the `english` configuration, ranked by relevance. Requires an [API key](#api-key-tools-and-the-cli). Only `content` is searched. Every word in `q` must match after stemming; quotes, `OR` and `-term` have no special meaning, and stopwords are ignored.
 
 **Query parameters**
 
@@ -361,7 +421,7 @@ GET /api/v1/search?q=groceries&kinds=task&limit=10
   "results": [
     {
       "id": "550e8400-e29b-41d4-a716-446655440000",
-      "producer": "bloon",
+      "producer": "example",
       "kind": "task",
       "source_id": "pd-42",
       "content": "{\"title\": \"Buy groceries\", \"done\": false}",
@@ -373,18 +433,19 @@ GET /api/v1/search?q=groceries&kinds=task&limit=10
 }
 ```
 
-`headline` contains the matching passage with search terms highlighted in `<b>` tags.
+`headline` contains the matching passage with search terms highlighted in `<b>` tags. The content is not HTML-escaped, so escape `headline` before rendering it as HTML. `total` counts every match, not only the returned page.
 
 **Status codes**
 - `200` OK
-- `401` Invalid API key
-- `422` Missing `q` parameter
+- `401` Missing, malformed or revoked API key
+- `422` Missing or empty `q`, or `limit` outside 1-200
+- `429` [Rate limit](#rate-limits) exceeded
 
 ---
 
 ## Account
 
-All account endpoints require JWT auth.
+All account endpoints require a [session token](#session-token-jwt-bearer-or-cookie); an API key is refused with `401`. `PATCH` and `DELETE` authenticated by the cookie must pass the [CSRF check](#cross-site-request-protection-csrf).
 
 ### GET /api/v1/account
 
@@ -394,7 +455,7 @@ Get your account profile and tenant info.
 ```json
 {
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "email": "user@example.com",
+  "email": "user@example.test",
   "is_active": true,
   "is_verified": false,
   "created_at": "2026-03-01T10:00:00Z",
@@ -414,20 +475,22 @@ Update your email or password. Always requires `current_password` for verificati
 **Request body**
 ```json
 {
-  "email": "new@example.com",
-  "password": "newpassword123",
-  "current_password": "oldpassword"
+  "email": "new@example.test",
+  "password": "new-example-password",
+  "current_password": "old-example-password"
 }
 ```
 
-Both `email` and `password` are optional. Include only the fields you want to change. The email is stored lowercased. A password change ends every session, this one included; no new token is returned.
+Both `email` and `password` are optional. Include only the fields you want to change. The email is stored lowercased. A new password must be 8 to 72 bytes (UTF-8). A password change ends every session, this one included; no new token is returned, so log in again. API keys are not affected.
 
 **Response 200** Same as GET /api/v1/account.
 
 **Status codes**
 - `200` Updated
-- `403` Current password incorrect
+- `401` Not authenticated
+- `403` Current password incorrect, or CSRF validation failed
 - `409` Email already in use
+- `422` Missing `current_password`, invalid email, or new password length
 
 ---
 
@@ -444,18 +507,23 @@ The data remains in the database until an operator runs [`purge-deleted`](deploy
 }
 ```
 
+**Status codes**
+- `200` Deactivated
+- `401` Not authenticated
+- `403` CSRF validation failed (cookie sessions only)
+
 ---
 
 ### GET /api/v1/account/export
 
-Return account and tenant metadata as JSON. The response contains the account ID, email, active and verified flags, account creation time, tenant name and slug, and export time. Credentials and synced entries are excluded. To retrieve synced entries before deactivation, use `GET /api/v1/sync/pull` starting at `cursor=0` and follow the returned cursors.
+Return account and tenant metadata as JSON. This is not a full data export. The response contains the account ID, email, active and verified flags, account creation time, tenant name and slug, and export time. Credentials and synced entries are excluded. To retrieve synced entries before deactivation, use `GET /api/v1/sync/pull` starting at `cursor=0` and follow the returned cursors.
 
 **Response 200**
 ```json
 {
   "account": {
     "id": "...",
-    "email": "user@example.com",
+    "email": "user@example.test",
     "is_active": true,
     "is_verified": false,
     "created_at": "2026-03-01T10:00:00Z",
@@ -480,15 +548,17 @@ All errors return JSON with a `detail` field:
 }
 ```
 
-For validation errors (422), the response lists each field:
+For validation errors (422), `detail` is a list with one item per problem. `loc` names the field, `msg` describes the problem and `type` classifies it. Most routes also include the offending `input` and a `ctx` object; push validation errors leave the submitted values out.
 
 ```json
 {
   "detail": [
     {
+      "type": "value_error",
       "loc": ["body", "email"],
-      "msg": "value is not a valid email address",
-      "type": "value_error.email"
+      "msg": "value is not a valid email address: An email address must have an @-sign.",
+      "input": "not-an-email",
+      "ctx": {"reason": "An email address must have an @-sign."}
     }
   ]
 }
@@ -504,4 +574,6 @@ For validation errors (422), the response lists each field:
 | Sync pull | 120 requests/min |
 | Search | 30 requests/min |
 
-Limits are per client IP and endpoint group. Exceeding one returns `429 Too Many Requests` with a `Retry-After` header. Behind a reverse proxy every client shares the proxy's IP unless the proxy passes the real address through to uvicorn.
+Limits are token buckets per client address and endpoint group, held in the server process's memory, so they reset when the server restarts. Each group allows a burst of its per-minute count. The API register and login limits count every method; the dashboard limits count only form submissions. Exceeding a limit returns `429 Too Many Requests` with a `Retry-After` header in seconds. Other routes are not rate limited.
+
+Behind a reverse proxy every client shares the proxy's address unless the proxy is listed in `TRUSTED_PROXY_IPS`, in which case Valt uses the client address from `X-Forwarded-For` (see [Proxy trust](deployment.md#4-proxy-trust-trusted_proxy_ips)).
