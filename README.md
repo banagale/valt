@@ -38,7 +38,7 @@ The API listens on port 8443 (plain HTTP; put a reverse proxy or Tailscale in fr
 
 Then create an account and an API key:
 
-1. Open `http://localhost:8443/cloud/register` and create an account (registration is on while `ENABLE_REGISTRATION=true`; turn it off afterwards).
+1. Open `http://localhost:8443/cloud/register` and create an account. Registration is open until the first account exists and then closes itself; set `REGISTRATION_ENABLED=true` to allow more accounts.
 2. Open `http://localhost:8443/cloud/settings`, create an API key, and copy it. It is shown once and starts with `vlt_`.
 3. Run `valt init --server http://localhost:8443 --key vlt_...` on each client machine.
 
@@ -162,7 +162,7 @@ Server settings come from environment variables; with Docker Compose, set them i
 |----------|-----------------|-------------|
 | `DB_PASSWORD` | (required) | PostgreSQL password for the `valt` user; compose refuses to start without it. Generate with `openssl rand -hex 24`. |
 | `API_SECRET_KEY` | (required) | JWT signing secret, 32+ characters. The server refuses to start when it is empty, short, or a known placeholder. Generate with `openssl rand -hex 32`. |
-| `ENABLE_REGISTRATION` | `true` | Allow new sign-ups. Turn off once your account exists. |
+| `REGISTRATION_ENABLED` | `false` | Sign-up is open until the first account exists, then closed. `true` keeps it open. |
 | `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |
 | `SESSION_COOKIE_SECURE` | `true` | Set `false` when the dashboard is served over plain HTTP. |
 | `ALLOWED_ORIGINS` | (empty) | Comma-separated CORS / same-origin allowlist for the dashboard. |

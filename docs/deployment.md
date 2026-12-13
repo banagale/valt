@@ -70,8 +70,9 @@ API_SECRET_KEY=<output of: openssl rand -hex 32>
 # Database password (required)
 DB_PASSWORD=<output of: openssl rand -hex 24>
 
-# Disable new registrations after you have your account
-ENABLE_REGISTRATION=false
+# Registration closes once the first account exists. Set to true only
+# while you add more accounts.
+REGISTRATION_ENABLED=false
 
 # Your public HTTPS origin, for CORS and the dashboard's CSRF check
 # (comma-separated if multiple)
@@ -145,7 +146,7 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 |----------|----------|---------|-------------|
 | `DB_PASSWORD` | Yes | | PostgreSQL password; compose refuses to start without it |
 | `API_SECRET_KEY` | Yes | | JWT signing secret, 32+ characters; the server refuses to start when it is empty, short, or a known placeholder |
-| `ENABLE_REGISTRATION` | No | `true` | Allow new sign-ups |
+| `REGISTRATION_ENABLED` | No | `false` | Sign-up is open until the first account exists, then closed; `true` keeps it open |
 | `ENABLE_DOCS` | No | `false` | Expose `/docs` endpoint |
 | `ALLOWED_ORIGINS` | No | | Browser origins trusted for CORS and the dashboard's CSRF check (comma-separated). Behind an HTTPS proxy, list the public `https://` origin |
 | `LOG_LEVEL` | No | `info` | Log level |

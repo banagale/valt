@@ -58,7 +58,9 @@ Check server health. No authentication required.
 
 ### POST /api/v1/auth/register
 
-Create a new account. Requires `ENABLE_REGISTRATION=true` on the server.
+Create a new account. Registration is open until the first account exists; after that it needs `REGISTRATION_ENABLED=true` on the server.
+
+The email is validated and stored with the whole address lowercased, so an address that differs only by letter case is a duplicate.
 
 **Request body**
 ```json
@@ -82,7 +84,7 @@ Also sets an httponly session cookie.
 
 **Status codes**
 - `201` Created
-- `403` Registration disabled
+- `403` Registration closed (an account exists and `REGISTRATION_ENABLED` is not `true`)
 - `409` Email already registered
 
 ---
