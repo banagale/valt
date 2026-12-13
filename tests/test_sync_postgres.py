@@ -188,6 +188,22 @@ async def test_registration_login_and_api_key_round_trip(served, monkeypatch) ->
     assert (await client.get(STATUS, headers=session)).status_code == 401
 
 
+async def test_concurrent_first_registrations_create_one_account(served, monkeypatch) -> None:
+    client, sessions = served
+    monkeypatch.setenv("REGISTRATION_ENABLED", "false")
+    get_settings.cache_clear()
+
+    emails = [f"user{i}@example.com" for i in range(4)]
+    responses = await asyncio.gather(
+        *(client.post("/api/v1/auth/register", json={"email": email, "password": PASSWORD}) for email in emails)
+    )
+    assert sorted(response.status_code for response in responses) == [201, 403, 403, 403]
+    (winner,) = [email for email, response in zip(emails, responses, strict=True) if response.status_code == 201]
+    async with sessions() as db:
+        assert list(await db.scalars(select(User.email))) == [winner]
+        assert await db.scalar(select(func.count()).select_from(Tenant)) == 1
+
+
 # ---------------------------------------------------------------------------
 # Push
 # ---------------------------------------------------------------------------
