@@ -87,8 +87,9 @@ alembic/versions/
   002_add_stripe_customer_id.py   # stripe_customer_id on tenants
   003_add_response_json_to_sync_idempotency.py  # Idempotency response caching
   004_remove_billing_metering_and_devices.py     # Drops the billing, metering and device tables and columns
-  005_vl123_token_version.py      # users.token_version (session revocation)
-  006_vl123_lowercase_emails.py   # Lowercases users.email; refuses on case-only duplicates
+  005_drop_deleted_tenants_purge_due_at.py       # Drops deleted_tenants.purge_due_at (operator sets the grace period)
+  006_add_user_token_version.py   # users.token_version (session revocation)
+  007_lowercase_user_emails.py    # Lowercases users.email; refuses on case-only duplicates
 
 tests/
   conftest.py                     # Test app factory, fixtures (mocked DB)

@@ -20,7 +20,7 @@ The script refuses to touch a database that already has tables. It:
    and checks that structure (not data) is restored, including device_id on
    that new tenant.
 5. Upgrades to 004 again, then checks the later revisions: users.token_version
-   (including a downgrade to 004 and back), and the email lowercasing, which
+   (including a downgrade to 005 and back), and the email lowercasing, which
    must refuse to run while two accounts differ only by letter case.
 6. Runs ``alembic check``.
 """
@@ -34,8 +34,6 @@ import sys
 from pathlib import Path
 
 import asyncpg
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -171,8 +169,7 @@ async def seed_003(conn: asyncpg.Connection) -> None:
 
 
 async def assert_retired_state_absent(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
-    head = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head()
-    check(await version(conn) == head, f"alembic_version is {head}")
+    check(await version(conn) == "004", "alembic_version is 004")
     for table in RETIRED_TABLES:
         check(not await table_exists(conn, f"public.{table}"), f"table {table} dropped")
     check(not await table_exists(conn, "public.ix_devices_device_id"), "index ix_devices_device_id dropped")
@@ -204,8 +201,8 @@ async def create_current_tenant() -> str:
 
 
 async def check_token_version(conn: asyncpg.Connection) -> None:
-    print("== upgrade 005_vl123: users.token_version", flush=True)
-    alembic("upgrade", "005_vl123")
+    print("== upgrade 006: users.token_version", flush=True)
+    alembic("upgrade", "006")
     check(await column_exists(conn, "public", "users", "token_version"), "users.token_version added")
     check(
         await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-1'") == 0,
@@ -218,10 +215,10 @@ async def check_token_version(conn: asyncpg.Connection) -> None:
     )
     await conn.execute("DELETE FROM users WHERE id = 'user-2'")
 
-    print("== downgrade 004 and upgrade 005_vl123", flush=True)
-    alembic("downgrade", "004")
+    print("== downgrade 005 and upgrade 006", flush=True)
+    alembic("downgrade", "005")
     check(not await column_exists(conn, "public", "users", "token_version"), "users.token_version dropped")
-    alembic("upgrade", "005_vl123")
+    alembic("upgrade", "006")
     check(await column_exists(conn, "public", "users", "token_version"), "users.token_version restored")
 
 
@@ -230,17 +227,17 @@ async def emails(conn: asyncpg.Connection) -> dict[str, str]:
 
 
 async def check_lowercase_emails(conn: asyncpg.Connection) -> None:
-    print("== 006_vl123: case-only email collision refuses the upgrade", flush=True)
+    print("== 007: case-only email collision refuses the upgrade", flush=True)
     await conn.execute(
         "INSERT INTO users (id, email, hashed_password) VALUES "
         "('user-2', 'Mixed.Case@Example.test', 'x'), ('user-3', 'USER@example.test', 'x')"
     )
     before = await emails(conn)
     alembic("upgrade", "head", expect_failure="differing only by letter case")
-    check(await version(conn) == "005_vl123", "still at 005_vl123")
+    check(await version(conn) == "006", "still at 006")
     check(await emails(conn) == before, "emails unchanged")
 
-    print("== 006_vl123: lowercase existing emails", flush=True)
+    print("== 007: lowercase existing emails", flush=True)
     await conn.execute("DELETE FROM users WHERE id = 'user-3'")
     alembic("upgrade", "head")
     after = await emails(conn)

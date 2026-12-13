@@ -5,8 +5,8 @@ increments it, which refuses every token issued before. Existing rows start
 at 0. Tokens issued before this revision carry no token_version claim and
 are refused once, so every user signs in again after the upgrade.
 
-Revision ID: 005_vl123
-Revises: 004
+Revision ID: 006
+Revises: 005
 Create Date: 2026-12-12 00:00:01.000000
 
 """
@@ -20,8 +20,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "005_vl123"
-down_revision: str | None = "004"
+revision: str = "006"
+down_revision: str | None = "005"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
