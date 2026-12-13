@@ -149,8 +149,8 @@ Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blo
 | GET | `/api/v1/search` | API key | Full-text search |
 | GET | `/api/v1/account` | JWT | Account info |
 | PATCH | `/api/v1/account` | JWT | Update email or password |
-| DELETE | `/api/v1/account` | JWT | Request account deletion |
-| GET | `/api/v1/account/export` | JWT | Account data export |
+| DELETE | `/api/v1/account` | JWT | Deactivate the account and request operator purge |
+| GET | `/api/v1/account/export` | JWT | Account and tenant metadata as JSON |
 
 The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`).
 

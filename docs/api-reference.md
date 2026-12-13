@@ -224,6 +224,8 @@ Use uncompressed JSON. The request limit applies before JSON parsing, including 
 
 `idempotency_key` (optional, max 255 characters) makes retries safe across requests: repeating a push with the same key and the same body returns the original response without applying it again; the same key with a different body returns `409`.
 
+Operators can [prune old idempotency records](deployment.md#account-deletion-and-maintenance). The prune command defaults to 30 days of retention. After a record is pruned, reusing its key processes a new push without replaying the prior response or rejecting a different body based on the previous use.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `producer` | string | Yes | Tool namespace (e.g. `bloon`, `contextify`) |
@@ -427,12 +429,14 @@ Both `email` and `password` are optional. Include only the fields you want to ch
 
 ### DELETE /api/v1/account
 
-Request account deletion. The server records the request with a purge date 30 days out, but no purge job exists yet: the account, its API keys and its data stay active until the operator removes them.
+Deactivate the user, every tenant they own, and all API keys for those tenants in one transaction. Existing sessions and keys then receive `401`, and login returns `403` while the account is deactivated. The email address stays reserved until the operator purges the account.
+
+The data remains in the database until an operator runs [`purge-deleted`](deployment.md#account-deletion-and-maintenance) after the grace period. The command defaults to 30 days from the deletion request.
 
 **Response 200**
 ```json
 {
-  "message": "Account scheduled for deletion"
+  "message": "Account deactivated. Its data is permanently deleted after the operator's grace period."
 }
 ```
 
@@ -440,7 +444,7 @@ Request account deletion. The server records the request with a purge date 30 da
 
 ### GET /api/v1/account/export
 
-Account data export. Returns your account info and tenant metadata only; it does not include entries (use `GET /api/v1/sync/pull` with `cursor=0` for those) or API keys.
+Return account and tenant metadata as JSON. The response contains the account ID, email, active and verified flags, account creation time, tenant name and slug, and export time. Credentials and synced entries are excluded. To retrieve synced entries before deactivation, use `GET /api/v1/sync/pull` starting at `cursor=0` and follow the returned cursors.
 
 **Response 200**
 ```json

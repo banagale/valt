@@ -3,7 +3,7 @@
 **Date:** 2026-04-02
 **Status:** Draft, revision 2 (post external review)
 
-> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies, tombstone and account purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
+> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies, tombstone purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
 
 ---
 
@@ -89,7 +89,7 @@ Extracted from Contextify Cloud with Valt-specific branding:
 
 - **users** - email, hashed_password, is_active, is_verified
 - **tenants** - name, slug, schema_name, owner_id, is_active
-- **deleted_tenants** - tombstone for GDPR purge tracking
+- **deleted_tenants** - account deletion requests and purge status
 - **api_keys** - key_id, key_hash (bcrypt), tenant_id, name, last_used_at
 - **sync_idempotency** - (tenant_id, key_id, idempotency_key) for push dedup
 - **audit_log** - tenant_id, user_id, action, details
@@ -169,8 +169,8 @@ DELETE /api/v1/auth/api-keys/{id} - revoke key (JWT auth)
 ```
 GET    /api/v1/account        - profile info
 PATCH  /api/v1/account        - update profile (email, password)
-DELETE /api/v1/account        - request account deletion (starts purge lifecycle)
-GET    /api/v1/account/export - GDPR data export (ZIP of all tenant data)
+DELETE /api/v1/account        - deactivate the account and record its purge request
+GET    /api/v1/account/export - account and tenant metadata as JSON
 ```
 
 ### Health
@@ -246,11 +246,10 @@ The CLI is the reference client. Tool integrations (like bloon) use it as a libr
 - Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
 - Docker: `no-new-privileges: true`
 
-### GDPR compliance
-- Account deletion with purge lifecycle (request -> grace period -> hard purge)
-- Data export endpoint (ZIP of all tenant entries + account data)
-- Tombstone purge after retention period
-- Audit logging for all sensitive operations (login, key create/revoke, data delete)
+### Account lifecycle
+- Deletion immediately deactivates the account, its tenants, and their API keys.
+- The operator purges deactivated tenants past the grace period and prunes expired sync idempotency records. Both commands default to 30 days.
+- The account export contains account and tenant metadata. Clients retrieve synced entries through the sync pull endpoint.
 
 ### Security checklist (must complete before accepting real user data)
 - [ ] CSRF protection implemented and tested
@@ -363,7 +362,7 @@ valt/
         tenant.py                   # Provisioning, per-tenant schema creation
         tenant_schema.py            # Schema resolution helper
         audit.py                    # Audit log writer
-        purge.py                    # Background tombstone purge
+        maintenance.py              # Deleted tenant purge and idempotency cleanup
       templates/
         base.html
         cloud/

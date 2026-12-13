@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from valt.server.database import get_api_key_session_factory
-from valt.server.models import ApiKey
+from valt.server.models import ApiKey, Tenant
 
 logger = logging.getLogger(__name__)
 
@@ -63,8 +63,11 @@ async def get_api_key_auth(
             detail=str(exc),
         ) from exc
 
+    active_tenant = select(Tenant.id).where(Tenant.id == ApiKey.tenant_id, Tenant.is_active.is_(True)).exists()
     async with session_factory() as db:
-        result = await db.execute(select(ApiKey).where(ApiKey.key_id == key_id, ApiKey.is_active.is_(True)))
+        result = await db.execute(
+            select(ApiKey).where(ApiKey.key_id == key_id, ApiKey.is_active.is_(True), active_tenant)
+        )
         api_key = result.scalar_one_or_none()
 
         if api_key is None:
@@ -87,7 +90,9 @@ async def get_api_key_auth(
         # Revocation can race verification. Only authenticate if the update still matches.
         usage_result = await db.execute(
             update(ApiKey)
-            .where(ApiKey.id == api_key.id, ApiKey.is_active.is_(True), ApiKey.key_hash == api_key.key_hash)
+            .where(
+                ApiKey.id == api_key.id, ApiKey.is_active.is_(True), ApiKey.key_hash == api_key.key_hash, active_tenant
+            )
             .values(last_used_at=func.greatest(ApiKey.last_used_at, datetime.now(UTC)))
             .returning(ApiKey.tenant_id)
         )
