@@ -273,7 +273,7 @@ Use uncompressed JSON. The request limit applies before JSON parsing, including 
 }
 ```
 
-`idempotency_key` (optional, max 255 characters) makes retries safe across requests: repeating a push with the same key and the same body returns the original response without applying it again; the same key with a different body returns `409`. Keys are scoped to the API key that sent them.
+Supply an optional idempotency key using the `Idempotency-Key` header or the `idempotency_key` body field. Keys must be 1–255 characters. If both are supplied, their values must match. Keys are scoped to the API key that sent them. Repeating a push with the same key and entries returns the original response without applying it again. Reusing the key with different entries returns `409`. An empty batch returns zero counts and records the result when a key is supplied.
 
 Operators can [prune old idempotency records](deployment.md#account-deletion-and-maintenance). The prune command defaults to 30 days of retention. After a record is pruned, reusing its key processes a new push without replaying the prior response or rejecting a different body based on the previous use.
 
@@ -287,9 +287,9 @@ Operators can [prune old idempotency records](deployment.md#account-deletion-and
 | `schema_version` | integer | No | Client content schema version (default: 1) |
 | `is_deleted` | boolean | No | Send `true` to soft-delete the entry |
 
-The decoded strings in `producer`, `kind`, `source_id`, `content`, `idempotency_key`, and metadata keys and values at any depth must be free of U+0000. Literal backslash text such as `\u0000` is allowed.
+The decoded strings in `producer`, `kind`, `source_id`, `content`, the idempotency key, and metadata keys and values at any depth must be free of U+0000. Literal backslash text such as `\u0000` is allowed.
 
-**Entry identity.** An entry is identified by `(producer, source_id)`. A live push is skipped when its content, `metadata`, `schema_version`, and `kind` match the stored live row. A change to any of those fields or a resurrection updates the row, increments its version, and advances its change sequence. A soft delete stores the incoming kind and keeps the stored content. A repeated tombstone is skipped. A tombstone for an entry the server has never seen is stored as a new deleted entry and counted in `deleted`.
+**Entry identity.** An entry is identified by `(producer, source_id)`. A live push is skipped when its content, `metadata`, `schema_version`, and `kind` match the stored live row. Metadata uses JSONB equality at every depth. Booleans and numbers are distinct, and top-level `null` and `{}` are equivalent. A change to any of those fields or a resurrection updates the row, increments its version, and advances its change sequence. The first soft delete stores the incoming kind and preserves the stored content and its hash. It sets `deleted_at`, increments the version, and advances the change sequence. A repeated tombstone is skipped. A tombstone for a new identity is stored with `deleted_at` set and counted in `deleted`.
 
 Pushes for one account are applied one at a time, so `change_seq` values become visible in order. The push response does not return a cursor; call `GET /api/v1/sync/status` for the current `highest_change_seq`.
 
@@ -307,9 +307,9 @@ Pushes for one account are applied one at a time, so `change_seq` values become 
 - `200` OK
 - `400` Duplicate `(producer, source_id)` pair in the batch
 - `401` Missing, malformed or revoked API key
-- `409` `idempotency_key` reused with a different request body
+- `409` Idempotency key reused with different entries
 - `413` Raw push body exceeds `SYNC_MAX_REQUEST_BYTES`
-- `422` Invalid body, including U+0000, too many entries, or content or metadata over its limit. Entry errors include the field and zero-based entry index in `detail[].loc`; push validation errors never echo the submitted values.
+- `422` Invalid body (including U+0000, too many entries, or content or metadata over its limit) or invalid idempotency key. Entry errors include the field and zero-based entry index in `detail[].loc`. Push validation errors omit the submitted values.
 - `429` [Rate limit](#rate-limits) exceeded
 
 ---

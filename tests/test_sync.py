@@ -9,8 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select, text
 
+from tests.test_maintenance_postgres import postgres as postgres
 from valt.server.middleware.auth import AuthContext
+from valt.server.models import SyncIdempotency, User
+from valt.server.services.tenant import create_tenant
 
 
 def _make_entry(
@@ -95,22 +99,13 @@ async def sync_client(sync_app: FastAPI) -> AsyncClient:
 
 
 @pytest.mark.asyncio
-async def test_push_rejects_empty_batch(sync_client: AsyncClient) -> None:
-    """POST /api/v1/sync/push with zero entries returns an empty success response (not 400).
-
-    The router returns SyncPushResponse with all zeros for empty batches.
-    """
+async def test_push_accepts_empty_batch_without_key(sync_client: AsyncClient) -> None:
     response = await sync_client.post(
         "/api/v1/sync/push",
         json={"entries": []},
     )
-    # Empty batch is a valid no-op request per the router implementation
     assert response.status_code == 200
-    data = response.json()
-    assert data["created"] == 0
-    assert data["updated"] == 0
-    assert data["skipped"] == 0
-    assert data["deleted"] == 0
+    assert response.json() == {"created": 0, "updated": 0, "skipped": 0, "deleted": 0}
 
 
 @pytest.mark.asyncio
@@ -610,7 +605,8 @@ def _build_recording_app(statements: list[str]) -> FastAPI:
 
 
 @pytest.mark.asyncio
-async def test_push_takes_lock_before_idempotency_lookup() -> None:
+@pytest.mark.parametrize("entries", [[], [_make_entry()]], ids=["empty", "nonempty"])
+async def test_push_takes_lock_before_idempotency_lookup(entries: list[dict]) -> None:
     """The idempotency lookup must run under the tenant lock.
 
     Mocked DB: this asserts call ORDER only, it does not exercise a real race.
@@ -619,7 +615,7 @@ async def test_push_takes_lock_before_idempotency_lookup() -> None:
     app = _build_recording_app(statements)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
-        resp = await ac.post("/api/v1/sync/push", json={"entries": [_make_entry()], "idempotency_key": "k1"})
+        resp = await ac.post("/api/v1/sync/push", json={"entries": entries, "idempotency_key": "k1"})
 
     assert resp.status_code == 200, resp.text
     lock_at = next(i for i, s in enumerate(statements) if "pg_advisory_xact_lock" in s)
@@ -649,13 +645,38 @@ async def test_push_is_unmetered() -> None:
 
 
 @pytest.mark.asyncio
-async def test_push_rejects_overlong_idempotency_key(sync_client: AsyncClient) -> None:
-    """The column is VARCHAR(255); a longer key must be a 422, not a DB error."""
+@pytest.mark.parametrize("key", ["", "k" * 256])
+@pytest.mark.parametrize("key_location", ["header", "body"])
+async def test_push_rejects_invalid_idempotency_key(sync_client: AsyncClient, key: str, key_location: str) -> None:
+    payload = {"entries": []}
+    headers = {}
+    if key_location == "header":
+        headers["Idempotency-Key"] = key
+        location = ["header", "Idempotency-Key"]
+    else:
+        payload["idempotency_key"] = key
+        location = ["body", "idempotency_key"]
     response = await sync_client.post(
         "/api/v1/sync/push",
-        json={"entries": [_make_entry()], "idempotency_key": "k" * 256},
+        headers=headers,
+        json=payload,
     )
     assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == location
+    assert "input" not in error
+
+
+@pytest.mark.asyncio
+async def test_push_rejects_conflicting_idempotency_keys(sync_client: AsyncClient) -> None:
+    response = await sync_client.post(
+        "/api/v1/sync/push",
+        headers={"Idempotency-Key": "example-header"},
+        json={"entries": [], "idempotency_key": "example-body"},
+    )
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["header", "Idempotency-Key"]
 
 
 # ---------------------------------------------------------------------------
@@ -686,7 +707,7 @@ async def _push_against_stored_row(
         "version": 1,
         "is_deleted": False,
         "schema_version": 1,
-        "metadata": None,
+        "metadata_matches": True,
         **stored,
     }
 
@@ -726,40 +747,9 @@ def _updated_row(statements: list[str]) -> bool:
 @pytest.mark.asyncio
 async def test_push_identical_entry_is_skipped(monkeypatch) -> None:
     entry = {**_make_entry(content="same"), "metadata": {"status": "open"}}
-    body, statements = await _push_against_stored_row(
-        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": {"status": "open"}}
-    )
+    body, statements = await _push_against_stored_row(monkeypatch, entry, {"content_hash": _content_sha("same")})
     assert body == {"created": 0, "updated": 0, "skipped": 1, "deleted": 0}
     assert not _updated_row(statements)
-
-
-@pytest.mark.asyncio
-async def test_push_metadata_only_change_is_stored(monkeypatch) -> None:
-    """Regression: same content, new metadata used to be reported Skipped and dropped."""
-    entry = {**_make_entry(content="same"), "metadata": {"status": "done"}}
-    body, statements = await _push_against_stored_row(
-        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": {"status": "open"}}
-    )
-    assert body["updated"] == 1 and body["skipped"] == 0
-    assert _updated_row(statements)
-
-
-@pytest.mark.asyncio
-async def test_push_adding_metadata_to_bare_entry_is_stored(monkeypatch) -> None:
-    entry = {**_make_entry(content="same"), "metadata": {"tag": "x"}}
-    body, _ = await _push_against_stored_row(
-        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": None}
-    )
-    assert body["updated"] == 1
-
-
-@pytest.mark.asyncio
-async def test_push_empty_metadata_matches_stored_null(monkeypatch) -> None:
-    entry = {**_make_entry(content="same"), "metadata": {}}
-    body, _ = await _push_against_stored_row(
-        monkeypatch, entry, {"content_hash": _content_sha("same"), "metadata": None}
-    )
-    assert body["skipped"] == 1
 
 
 @pytest.mark.asyncio
@@ -814,3 +804,147 @@ async def test_push_kind_change_for_existing_entry(
         assert repeat == {"created": 0, "updated": 0, "skipped": 1, "deleted": 0}
     else:
         assert "is_deleted = true" in sql
+        assert "version = :version" in sql
+        assert params["version"] == 2
+        assert "content = " not in sql
+        assert "content_hash = " not in sql
+
+
+# ---------------------------------------------------------------------------
+# Push tests against disposable PostgreSQL (VALT_TEST_DATABASE_URL)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def postgres_sync(postgres, app, client):
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    sessions, _ = postgres
+    async with sessions.begin() as db:
+        owner = User(email="user@example.test", hashed_password="example-password-hash")
+        db.add(owner)
+        await db.flush()
+        tenant = await create_tenant(db, owner.id, "Example", "example")
+
+    async def get_session():
+        async with sessions() as db:
+            yield db
+
+    async def get_auth():
+        return AuthContext(tenant_id=tenant.id, key_id="example")
+
+    app.dependency_overrides[get_db] = get_session
+    app.dependency_overrides[get_api_key_auth] = get_auth
+    return client, sessions, tenant.schema_name
+
+
+async def _stored_entry(sessions, schema: str, source_id: str):
+    async with sessions() as db:
+        result = await db.execute(
+            text(f"SELECT * FROM {schema}.entries WHERE source_id = :source_id"), {"source_id": source_id}
+        )
+        return dict(result.mappings().one())
+
+
+@pytest.mark.asyncio
+async def test_push_compares_metadata_as_jsonb(postgres_sync) -> None:
+    client, sessions, schema = postgres_sync
+    cases = [
+        ({"value": True}, {"value": 1}, True),
+        ({"value": 0}, {"value": False}, True),
+        ({"items": [{"values": [False, True]}]}, {"items": [{"values": [0.0, 1.0]}]}, True),
+        ({"items": [{"value": None}]}, {"items": [{"value": {}}]}, True),
+        ({"status": "open"}, {"status": "done"}, True),
+        (None, {"tag": "example"}, True),
+        ({"items": [{"value": True, "count": 1}]}, {"items": [{"count": 1.0, "value": True}]}, False),
+        ({"items": [1, 2]}, {"items": [2, 1]}, True),
+        (None, {}, False),
+        ({}, None, False),
+    ]
+    entries = [_make_entry(source_id=f"example-{i}") for i in range(len(cases))]
+    initial = [{**entry, "metadata": old} for entry, (old, _, _) in zip(entries, cases, strict=True)]
+    created = await client.post("/api/v1/sync/push", json={"entries": initial})
+    assert created.status_code == 200, created.text
+    assert created.json()["created"] == len(cases)
+
+    for entry, (old, new, changed) in zip(entries, cases, strict=True):
+        response = await client.post("/api/v1/sync/push", json={"entries": [{**entry, "metadata": new}]})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"created": 0, "updated": int(changed), "skipped": int(not changed), "deleted": 0}
+        row = await _stored_entry(sessions, schema, entry["source_id"])
+        # JSON serialization keeps booleans distinct from equal-valued Python numbers.
+        assert json.dumps(row["metadata"], sort_keys=True) == json.dumps(
+            (new if changed else old) or None, sort_keys=True
+        )
+        assert row["version"] == 1 + int(changed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty_first", [True, False])
+async def test_push_empty_and_nonempty_batches_share_idempotency_scope(postgres_sync, empty_first: bool) -> None:
+    client, sessions, _ = postgres_sync
+    empty = {"entries": []}
+    nonempty = {"entries": [_make_entry()]}
+    first, different = (empty, nonempty) if empty_first else (nonempty, empty)
+    headers = {"Idempotency-Key": "example-request"}
+
+    response = await client.post("/api/v1/sync/push", headers=headers, json=first)
+    assert response.status_code == 200, response.text
+    expected = {"created": int(not empty_first), "updated": 0, "skipped": 0, "deleted": 0}
+    assert response.json() == expected
+    async with sessions() as db:
+        record = (await db.scalars(select(SyncIdempotency))).one()
+        assert record.idempotency_key == "example-request"
+        assert record.response_json == expected
+        assert record.request_hash == _compute_request_hash(first["entries"])
+
+    replay = await client.post("/api/v1/sync/push", headers=headers, json=first)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == expected
+    replay = await client.post("/api/v1/sync/push", json={**first, "idempotency_key": "example-request"})
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == expected
+    conflict = await client.post("/api/v1/sync/push", headers=headers, json=different)
+    assert conflict.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_push_tombstone_row_bookkeeping(postgres_sync) -> None:
+    client, sessions, schema = postgres_sync
+    live = _make_entry(source_id="example-live", content="original content")
+    response = await client.post("/api/v1/sync/push", json={"entries": [live]})
+    assert response.status_code == 200, response.text
+    original = await _stored_entry(sessions, schema, live["source_id"])
+    assert original["deleted_at"] is None
+
+    tombstone = {**live, "kind": "task", "content": "", "is_deleted": True}
+    new_tombstone = {**tombstone, "source_id": "example-new"}
+    response = await client.post("/api/v1/sync/push", json={"entries": [tombstone, new_tombstone]})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"created": 0, "updated": 0, "skipped": 0, "deleted": 2}
+
+    deleted = await _stored_entry(sessions, schema, live["source_id"])
+    assert deleted["id"] == original["id"]
+    assert deleted["kind"] == "task"
+    assert deleted["content"] == "original content"
+    assert deleted["content_hash"] == original["content_hash"] == _content_sha("original content")
+    assert deleted["version"] == original["version"] + 1
+    assert deleted["change_seq"] > original["change_seq"]
+    assert deleted["is_deleted"] is True
+    assert deleted["deleted_at"] is not None
+
+    inserted = await _stored_entry(sessions, schema, new_tombstone["source_id"])
+    assert inserted["is_deleted"] is True
+    assert inserted["deleted_at"] is not None
+    assert inserted["version"] == 1
+    assert inserted["content"] == ""
+    assert inserted["content_hash"] == _content_sha("")
+    assert inserted["change_seq"] > deleted["change_seq"]
+
+    retry = {**tombstone, "kind": "other", "content": "different content"}
+    response = await client.post("/api/v1/sync/push", json={"entries": [retry, new_tombstone]})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"created": 0, "updated": 0, "skipped": 2, "deleted": 0}
+    assert await _stored_entry(sessions, schema, live["source_id"]) == deleted
+    assert await _stored_entry(sessions, schema, new_tombstone["source_id"]) == inserted

@@ -100,7 +100,7 @@ def test_sync_push_request_requires_entries() -> None:
 
 
 def test_sync_push_request_accepts_empty_entries_list() -> None:
-    """SyncPushRequest accepts an empty entries list (router handles it as a no-op)."""
+    """SyncPushRequest accepts an empty entries list."""
     req = SyncPushRequest(entries=[])
     assert req.entries == []
 
@@ -115,6 +115,14 @@ def test_sync_push_request_accepts_idempotency_key() -> None:
     """SyncPushRequest accepts an idempotency_key string."""
     req = SyncPushRequest(entries=[], idempotency_key="my-key-abc123")
     assert req.idempotency_key == "my-key-abc123"
+
+
+def test_sync_push_request_rejects_empty_idempotency_key() -> None:
+    with pytest.raises(ValidationError) as exc:
+        SyncPushRequest(entries=[], idempotency_key="")
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("idempotency_key",)
+    assert error["ctx"]["min_length"] == 1
 
 
 @pytest.mark.parametrize(

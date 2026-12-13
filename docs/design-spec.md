@@ -61,8 +61,8 @@ entries
 - `change_seq` is a server-assigned monotonic BIGINT. Writes are serialized per tenant (see below), so sequence values become visible in order.
 - `schema_version` lets clients declare their content format version. The server stores it and never validates content structure.
 - `content` is text. Binary payloads need encoding (for example base64).
-- `metadata` is stored and returned but not indexed or filterable through the API.
-- Tombstones (`is_deleted=true`) stay in the change feed so every client can observe deletes. **Not implemented:** a tombstone retention window and purge. Tombstones are kept until the account is purged.
+- The API stores and returns `metadata` without indexing it or exposing a filter. Push compares metadata with JSONB equality, which distinguishes booleans from numbers inside objects and arrays and treats top-level `null` and `{}` as equivalent.
+- A soft delete preserves the stored content and its hash, records the incoming kind, sets `deleted_at`, increments `version`, and advances `change_seq`. A new tombstone starts at version 1 with `deleted_at` set. Repeated deletes leave the row intact. Tombstones (`is_deleted=true`) stay in the change feed so every client can observe deletes. Tombstones are kept until the account is purged.
 
 ### Write serialization
 
