@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from time import sleep
@@ -32,7 +33,7 @@ MAX_PULL_RETRIES = 5
 MAX_PULL_RETRY_WAIT = 30
 
 
-def _handle_error(exc: ValtError, message_override: str | None = None) -> None:
+def _handle_error(exc: ValtError, message_override: str | None = None, *, recovery_command: str | None = None) -> None:
     """Print a user-friendly error and exit."""
     message = Text()
     message.append("Error: ", style="bold red")
@@ -40,6 +41,8 @@ def _handle_error(exc: ValtError, message_override: str | None = None) -> None:
     if exc.request_id:
         message.append(f" (request_id: {exc.request_id})")
     err_console.print(message)
+    if recovery_command is not None:
+        click.echo(recovery_command, err=True)
     sys.exit(1)
 
 
@@ -323,8 +326,15 @@ def pull(
                 entries = list(data.entries)
                 next_cursor, has_more = data.next_cursor, data.has_more
     except ValtStaleCursorError as exc:
+        recovery = ["valt", "pull", "--all", "--cursor", "0"]
+        if producer:
+            recovery.extend(["--producer", producer])
+        if kind:
+            recovery.extend(["--kind", kind])
         _handle_error(
-            exc, "cursor is ahead of the server (restored from backup?); resync with valt pull --all --cursor 0"
+            exc,
+            "cursor is ahead of the server (restored from backup?). Resync with the command below.",
+            recovery_command=shlex.join(recovery),
         )
         return
     except ValtError as exc:

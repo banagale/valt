@@ -378,7 +378,9 @@ step 4. Pause direct database writers and maintenance jobs through the swap.
 backup directory, for example `./restore-check.sh backups/valt_20260101_030000_1234`.
 The script stops the API so it releases connections and no clients write
 during the restore. It stops on command, pipeline or SQL errors. The load runs
-in a single transaction in the new database.
+in a single transaction in the new database. If verification fails, the script
+restarts the API against the original database if it was running. Successful
+verification leaves the API stopped for the swap.
 
 ```bash
 #!/usr/bin/env bash
@@ -388,7 +390,17 @@ backup=$1
 passphrase=/path/to/backup-passphrase
 mkdir -p backups
 work=$(mktemp -d backups/.restore.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+running_api=
+verified=false
+cleanup() {
+  local result=$?
+  rm -rf -- "$work" || result=1
+  if [[ -n "$running_api" && ( "$verified" == false || "$result" -ne 0 ) ]]; then
+    docker compose start api || result=1
+  fi
+  exit "$result"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 # The same summary as the backup script.
@@ -405,6 +417,7 @@ commit=$(sed -n '1s/^commit //p' "$work/summary")
 [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 sed '1d' "$work/summary" > "$work/expected"
 
+running_api=$(docker compose ps --status running --quiet api)
 docker compose stop api
 docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE valt_restore'
 gpg --decrypt --batch --quiet --passphrase-file "$passphrase" < "$backup/dump.sql.gz.gpg" \
@@ -414,6 +427,7 @@ summary valt_restore > "$work/actual"
 diff -u "$work/expected" "$work/actual"
 echo "restore ok: valt_restore matches $backup"
 echo "backup commit: $commit"
+verified=true
 ```
 
 If the script fails, leave the live database in place. Read the error, drop
@@ -425,7 +439,7 @@ docker compose exec -T db psql -X -U valt -d postgres -v ON_ERROR_STOP=1 -c 'DRO
 
 `CREATE DATABASE` fails if `valt_restore` is left over from an earlier attempt.
 Drop it the same way. Proceed to the swap only after the script reports
-`restore ok`.
+`restore ok` and exits successfully.
 
 **2. Swap it in.** With the API still stopped, rename the current database
 aside and the restored copy into its place, in one transaction:
@@ -456,8 +470,9 @@ point for an upgrade.
 has reconciled pending local changes with the restored server. Rebuild each
 local replica from cursor 0, including every filtered feed, and replace all
 saved cursors with the corresponding `next_cursor` from the rebuilt feeds.
-For the CLI use `valt pull --all --cursor 0 --json` to fetch both the entries and
-the new cursor. Verify the rebuilt replica before resuming normal sync.
+For the CLI use `valt pull --all --cursor 0 --json` with the feed's original
+`--producer` and `--kind` filters to fetch both the entries and the new cursor.
+Verify the rebuilt replica before resuming normal sync.
 
 On servers with stale-cursor detection, a saved cursor ahead of the tenant's
 current maximum returns HTTP `409` with `stale_cursor`. Clients still need the
