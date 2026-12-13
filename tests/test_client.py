@@ -282,11 +282,11 @@ class TestConfig:
 class TestCursorStore:
     def test_file_cursor_store_roundtrip(self, tmp_path: Path) -> None:
         store = FileCursorStore(tmp_path / "cursors.json")
-        assert store.get("bloon") == 0
-        store.set(42, "bloon")
-        assert store.get("bloon") == 42
+        assert store.get("example") == 0
+        store.set(42, "example")
+        assert store.get("example") == 42
         store.set(100, "other")
-        assert store.get("bloon") == 42
+        assert store.get("example") == 42
         assert store.get("other") == 100
 
     def test_file_cursor_store_default_key(self, tmp_path: Path) -> None:
@@ -421,7 +421,7 @@ class TestSyncStatus:
 
 class TestModels:
     def test_entry_defaults(self) -> None:
-        e = Entry(producer="bloon", kind="task", source_id="pd-1", content="{}")
+        e = Entry(producer="example", kind="task", source_id="pd-1", content="{}")
         assert e.schema_version == 1
         assert e.is_deleted is False
         assert e.metadata is None

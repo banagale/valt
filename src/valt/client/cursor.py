@@ -23,9 +23,9 @@ class FileCursorStore:
     Usage::
 
         store = FileCursorStore("~/.local/share/valt/cursors.json")
-        for page in client.sync.iter_pull(cursor=store.get("bloon")):
+        for page in client.sync.iter_pull(cursor=store.get("example")):
             process(page.entries)
-            store.set(page.next_cursor, "bloon")
+            store.set(page.next_cursor, "example")
     """
 
     def __init__(self, path: Path | str) -> None:
