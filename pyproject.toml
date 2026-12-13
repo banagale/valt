@@ -64,6 +64,27 @@ valt = "valt.cli:cli"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.sdist]
+# Keep the migrations and their configuration available for server installs from source.
+include = [
+    "/src",
+    "/alembic",
+    "/alembic.ini",
+    "/LICENSE.md",
+    "/README.md",
+    "/pyproject.toml",
+]
+exclude = [
+    "/tests",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".claude/",
+    ".codex/",
+    ".pytest_cache/",
+    "__pycache__/",
+    "*.py[cod]",
+]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/valt"]
 
