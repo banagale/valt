@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
@@ -65,7 +65,7 @@ def create_access_token(user_id: str, tenant_id: str, token_version: int) -> str
     return jwt.encode(payload, settings.API_SECRET_KEY, algorithm=SESSION_ALGORITHM)
 
 
-def decode_access_token(token: str) -> dict:
+def decode_access_token(token: str) -> dict[str, object]:
     """Decode and validate a JWT access token. Raises jwt.InvalidTokenError on failure."""
     settings = get_settings()
     return jwt.decode(
@@ -89,7 +89,8 @@ async def resolve_session(db: AsyncSession, token: str, credential: Credential =
         logger.warning("JWT decode failed: %s", exc)
         raise InvalidSession(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session") from exc
 
-    user_id = payload["sub"]
+    # PyJWT validates that the required subject claim is a string.
+    user_id = cast(str, payload["sub"])
     tenant_id = payload["tenant_id"]
     token_version = payload["token_version"]
 
@@ -107,8 +108,8 @@ async def resolve_session(db: AsyncSession, token: str, credential: Credential =
         raise InvalidSession(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
 
     # Verify tenant exists, is active, and belongs to this user
-    result = await db.execute(select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active.is_(True)))
-    tenant = result.scalar_one_or_none()
+    tenant_result = await db.execute(select(Tenant).where(Tenant.id == tenant_id, Tenant.is_active.is_(True)))
+    tenant = tenant_result.scalar_one_or_none()
 
     if tenant is None:
         raise InvalidSession(status.HTTP_401_UNAUTHORIZED, "Tenant not found or inactive")

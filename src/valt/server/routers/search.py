@@ -33,7 +33,7 @@ async def search(
         "search_vector @@ plainto_tsquery('english', :q)",
         "is_deleted = false",
     ]
-    params: dict = {"q": q, "limit": limit}
+    params: dict[str, str | int | list[str]] = {"q": q, "limit": limit}
 
     if producers:
         producer_list = [p.strip() for p in producers.split(",") if p.strip()]
