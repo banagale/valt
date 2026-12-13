@@ -431,3 +431,16 @@ class TestModels:
 
         with pytest.raises(ValidationError):
             Entry(producer="", kind="task", source_id="1", content="x")
+
+
+def test_sdk_push_sends_empty_idempotency_key_for_server_validation() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert json.loads(req.content) == {"entries": [], "idempotency_key": ""}
+        return httpx.Response(422, json={"detail": [{"loc": ["body", "idempotency_key"], "msg": "Too short"}]})
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        pytest.raises(ValtValidationError) as exc_info,
+    ):
+        Valt(api_key="vlt_test", http_client=http).sync.push([], idempotency_key="")
+    assert exc_info.value.status_code == 422
