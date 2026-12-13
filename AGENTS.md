@@ -17,7 +17,7 @@ Valt is a generic, self-hostable sync backend for CLI tools. It provides push/pu
 ## Design Principles
 
 1. **Keep the sync protocol generic.** The `kind` field is an open string. Never add tool-specific types to the core API. Tool-specific metadata goes in `metadata` (JSONB).
-2. **Tenant provisioning is tool-agnostic.** Configuration, retention, and billing must not have tool-specific fields in the base model.
+2. **Tenant provisioning is tool-agnostic.** Configuration and retention must not have tool-specific fields in the base model.
 3. **Don't couple dashboards to specific data shapes.** Tool-specific visualizations belong in extensions, not the core.
 4. **Homeserver deployment stays generic.** Docker Compose must work regardless of which tool's data is being hosted.
 5. **Justified complexity.** Every abstraction must earn its keep.
@@ -27,13 +27,12 @@ Valt is a generic, self-hostable sync backend for CLI tools. It provides push/pu
 ```
 POST /api/v1/sync/push       -- push entries (idempotent with idempotency_key)
 GET  /api/v1/sync/pull        -- pull entries (cursor-based, incremental)
-GET  /api/v1/sync/status      -- sync status, entry counts, device info
+GET  /api/v1/sync/status      -- sync status, entry counts by producer and kind
 GET  /api/v1/search           -- full-text search across tenant entries
 POST /api/v1/auth/register    -- user registration
 POST /api/v1/auth/login       -- login (returns JWT cookie)
 POST /api/v1/auth/api-keys    -- API key CRUD
 GET  /api/v1/health           -- health check
-POST /api/v1/billing/*        -- Stripe checkout, portal, webhook
 GET  /api/v1/account          -- account management, export, deletion
 ```
 
@@ -74,25 +73,23 @@ src/valt/
       sync.py                     # Push/pull/status (advisory lock, idempotency)
       search.py                   # PostgreSQL FTS
       auth.py                     # Register, login, API key management
-      billing.py                  # Stripe integration
       account.py                  # Account settings, export, deletion
       dashboard.py                # Dashboard endpoints
       health.py                   # Health check
     services/
       tenant.py                   # Tenant provisioning
       tenant_schema.py            # Schema name lookup + validation
-      plan_limits.py              # Plan limit enforcement (entries, producers, storage)
-      billing_config.py           # Plan definitions (free/pro tiers)
 
 alembic/versions/
   001_initial_public_schema.py    # Users, tenants, api_keys, devices, sync tables
   002_add_stripe_customer_id.py   # stripe_customer_id on tenants
   003_add_response_json_to_sync_idempotency.py  # Idempotency response caching
+  004_remove_billing_metering_and_devices.py     # Drops the billing, metering and device tables and columns
 
 tests/
   conftest.py                     # Test app factory, fixtures (mocked DB)
+  test_account.py                 # Account GET, PATCH and export responses
   test_auth.py                    # Auth + JWT tests
-  test_billing.py                 # Billing config + plan limit tests
   test_cli.py                     # CLI command tests
   test_health.py                  # Health endpoint tests
   test_schemas.py                 # Pydantic validation tests
@@ -100,13 +97,12 @@ tests/
   test_sync.py                    # Sync push/pull/status + idempotency tests
   test_client.py                  # Client SDK tests
   test_dashboard.py               # Dashboard routes, CSRF, API key creation
-  test_plan_limits.py             # Plan limit enforcement
   test_startup_warning.py         # Startup configuration warnings
   test_template_sri.py            # Subresource integrity of CDN assets
   test_configure_tailscale_https.py  # Tailscale Serve helper (stub tailscale/curl)
 
 scripts/
-  stripe_setup.py                 # Stripe product/price creation
+  migration_smoke.py              # Seeded upgrade/downgrade proof for migrations (CI migration-smoke)
   configure-tailscale-https.sh    # Tailscale Serve HTTPS for a homeserver (docs/deployment.md)
 ```
 
@@ -120,7 +116,7 @@ uv run ruff check .               # Lint
 uv run mypy src/valt/             # Type check (strict)
 ```
 
-Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run alembic upgrade head`.
+Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run alembic upgrade head`. To prove a migration's upgrade and downgrade, point `DATABASE_URL` at a disposable, empty database and run `uv run python scripts/migration_smoke.py` (CI's `migration-smoke` job does this).
 
 ## Commit Conventions
 

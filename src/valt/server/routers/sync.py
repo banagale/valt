@@ -19,7 +19,6 @@ from valt.server.schemas import (
     SyncPushResponse,
     SyncStatusResponse,
 )
-from valt.server.services.plan_limits import check_push_limits
 from valt.server.services.tenant_schema import get_tenant_schema
 
 logger = logging.getLogger(__name__)
@@ -123,10 +122,9 @@ async def sync_push(
 
     # --- Acquire advisory lock for this tenant ---
     # Everything that reads state a concurrent push can change (idempotency
-    # rows, usage counters) happens after this point. Checked before the lock,
-    # two concurrent retries with one idempotency key both miss, both apply,
-    # and the second dies on the uq_sync_idempotency constraint; two
-    # concurrent pushes can also both pass the plan limits.
+    # rows, existing entries) happens after this point. Checked before the
+    # lock, two concurrent retries with one idempotency key both miss, both
+    # apply, and the second dies on the uq_sync_idempotency constraint.
     lock_id = _advisory_lock_id(auth.tenant_id)
     await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": lock_id})
 
@@ -156,19 +154,6 @@ async def sync_push(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Idempotency key reused with different request body",
             )
-
-    # --- Check plan limits ---
-    batch_producers = {e.producer for e in entries}
-    live = [e for e in entries if not e.is_deleted]
-    await check_push_limits(
-        db,
-        auth.tenant_id,
-        schema,
-        len(live),
-        batch_producers,
-        incoming_bytes=sum(len(e.content.encode()) for e in live),
-        live_pairs=[(e.producer, e.source_id) for e in live],
-    )
 
     # --- Process entries ---
     created = 0
@@ -278,24 +263,6 @@ async def sync_push(
                 deleted += 1
             else:
                 created += 1
-
-    # Update tenant usage counters
-    usage_result = await db.execute(
-        text(
-            f"SELECT COUNT(*) AS entry_count, "
-            f"COALESCE(SUM(octet_length(content)), 0) AS storage_bytes "
-            f'FROM "{schema}".entries WHERE is_deleted = false'
-        )
-    )
-    usage = usage_result.mappings().one()
-    await db.execute(
-        text("UPDATE tenants SET entry_count = :entry_count, storage_bytes = :storage_bytes WHERE id = :tenant_id"),
-        {
-            "tenant_id": auth.tenant_id,
-            "entry_count": usage["entry_count"],
-            "storage_bytes": usage["storage_bytes"],
-        },
-    )
 
     # --- Record idempotency key before commit ---
     response_data = {
@@ -440,25 +407,9 @@ async def sync_status(
     max_seq_result = await db.execute(text(f"SELECT COALESCE(MAX(change_seq), 0) FROM {schema}.entries"))
     highest_change_seq = max_seq_result.scalar() or 0
 
-    # Devices for this tenant
-    device_result = await db.execute(
-        text("SELECT device_id, name, last_seen_at, created_at FROM devices WHERE tenant_id = :tenant_id"),
-        {"tenant_id": auth.tenant_id},
-    )
-    devices = [
-        {
-            "device_id": row["device_id"],
-            "name": row["name"],
-            "last_seen_at": row["last_seen_at"].isoformat() if row["last_seen_at"] else None,
-            "created_at": row["created_at"].isoformat(),
-        }
-        for row in device_result.mappings().all()
-    ]
-
     return SyncStatusResponse(
         total_entries=total_entries,
         entries_by_producer=entries_by_producer,
         entries_by_kind=entries_by_kind,
         highest_change_seq=highest_change_seq,
-        devices=devices,
     )

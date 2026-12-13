@@ -101,19 +101,11 @@ class SyncPullResponse(BaseModel):
     has_more: bool
 
 
-class DeviceStatus(BaseModel):
-    device_id: str
-    name: str
-    last_seen_at: datetime | None = None
-    created_at: datetime
-
-
 class SyncStatusResponse(BaseModel):
     total_entries: int
     entries_by_producer: dict[str, int]
     entries_by_kind: dict[str, int]
     highest_change_seq: int
-    devices: list[DeviceStatus]
 
 
 # ---------------------------------------------------------------------------

@@ -18,14 +18,12 @@ from valt.client.exceptions import (
     ValtError,
     ValtForbiddenError,
     ValtNotFoundError,
-    ValtPlanLimitError,
     ValtRateLimitError,
     ValtServerError,
     ValtStaleCursorError,
     ValtValidationError,
 )
 from valt.client.models import (
-    DeviceInfo,
     Entry,
     HealthResponse,
     PullResponse,
@@ -38,7 +36,6 @@ from valt.client.models import (
 
 __all__ = [
     "CursorStore",
-    "DeviceInfo",
     "Entry",
     "FileCursorStore",
     "HealthResponse",
@@ -55,7 +52,6 @@ __all__ = [
     "ValtError",
     "ValtForbiddenError",
     "ValtNotFoundError",
-    "ValtPlanLimitError",
     "ValtRateLimitError",
     "ValtServerError",
     "ValtStaleCursorError",

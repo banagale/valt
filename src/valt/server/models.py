@@ -4,11 +4,9 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
-    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
-    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -72,15 +70,10 @@ class Tenant(TimestampMixin, Base):
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     schema_name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
-    plan: Mapped[str] = mapped_column(String(50), server_default=text("'free'"), nullable=False)
-    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
-    entry_count: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    storage_bytes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), nullable=False)
 
     owner: Mapped[User] = relationship("User", back_populates="tenants", lazy="selectin")
     api_keys: Mapped[list[ApiKey]] = relationship("ApiKey", back_populates="tenant", lazy="selectin")
-    devices: Mapped[list[Device]] = relationship("Device", back_populates="tenant", lazy="selectin")
 
 
 class DeletedTenant(Base):
@@ -127,27 +120,6 @@ class ApiKey(Base):
     tenant: Mapped[Tenant] = relationship("Tenant", back_populates="api_keys", lazy="selectin")
 
 
-class Device(Base):
-    __tablename__ = "devices"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, ForeignKey("tenants.id"), nullable=False)
-    device_id: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-
-    tenant: Mapped[Tenant] = relationship("Tenant", back_populates="devices", lazy="selectin")
-
-
 class SyncIdempotency(Base):
     __tablename__ = "sync_idempotency"
     __table_args__ = (UniqueConstraint("tenant_id", "key_id", "idempotency_key", name="uq_sync_idempotency"),)
@@ -169,26 +141,6 @@ class SyncIdempotency(Base):
     )
 
 
-class SyncSession(Base):
-    __tablename__ = "sync_sessions"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, nullable=False)
-    device_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    entries_pushed: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    entries_pulled: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
 class AuditLog(Base):
     __tablename__ = "audit_log"
 
@@ -202,24 +154,6 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-
-
-class UsageEvent(Base):
-    __tablename__ = "usage_events"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, nullable=False)
-    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    count: Mapped[int] = mapped_column(Integer, server_default=text("1"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("now()"),

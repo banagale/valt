@@ -151,10 +151,6 @@ Full documentation: [docs/api-reference.md](https://github.com/banagale/valt/blo
 | PATCH | `/api/v1/account` | JWT | Update email or password |
 | DELETE | `/api/v1/account` | JWT | Request account deletion |
 | GET | `/api/v1/account/export` | JWT | Account data export |
-| POST | `/api/v1/billing/checkout` | JWT | Stripe checkout session (when Stripe is configured) |
-| POST | `/api/v1/billing/portal` | JWT | Stripe customer portal session |
-| GET | `/api/v1/billing/subscription` | JWT | Current plan and usage |
-| POST | `/api/v1/billing/webhook` | Stripe signature | Stripe webhook handler |
 
 The web dashboard lives under `/cloud/` (`/cloud/login`, `/cloud/register`, `/cloud/settings`).
 
@@ -167,14 +163,12 @@ Server settings come from environment variables; with Docker Compose, set them i
 | `DB_PASSWORD` | (required) | PostgreSQL password for the `valt` user; compose refuses to start without it. Generate with `openssl rand -hex 24`. |
 | `API_SECRET_KEY` | (required) | JWT signing secret, 32+ characters. The server refuses to start when it is empty, short, or a known placeholder. Generate with `openssl rand -hex 32`. |
 | `ENABLE_REGISTRATION` | `true` | Allow new sign-ups. Turn off once your account exists. |
-| `SELF_HOSTED` | `true` | Bypasses plan limits. |
 | `HOST_BIND` | `127.0.0.1` | Host interface for the 8443 port mapping. |
 | `SESSION_COOKIE_SECURE` | `true` | Set `false` when the dashboard is served over plain HTTP. |
 | `ALLOWED_ORIGINS` | (empty) | Comma-separated CORS / same-origin allowlist for the dashboard. |
 | `ENABLE_DOCS` | `false` | Expose `/docs` and `/redoc`. |
 | `LOG_LEVEL` | `info` | debug, info, warning, error. |
 | `JWT_TOKEN_EXPIRE_HOURS` | `24` | Dashboard session length. |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | (empty) | Billing; leave empty to disable. |
 | `ERROR_MONITORING_ENABLED`, `SENTRY_DSN` | `false`, (empty) | Optional Sentry error tracking. |
 
 ## Development

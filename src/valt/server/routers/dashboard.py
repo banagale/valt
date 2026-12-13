@@ -22,7 +22,7 @@ from valt.server.middleware.jwt_auth import (
     create_access_token,
     decode_access_token,
 )
-from valt.server.models import ApiKey, Device, Tenant, User
+from valt.server.models import ApiKey, Tenant, User
 from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
 from valt.server.services.passwords import hash_password, password_problem, verify_password
 from valt.server.services.tenant import create_tenant
@@ -395,39 +395,6 @@ async def revoke_api_key(
 
 
 # ---------------------------------------------------------------------------
-# Billing
-# ---------------------------------------------------------------------------
-
-
-@router.get("/billing", response_class=HTMLResponse)
-async def billing_page(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
-    """Render the billing page (auth required)."""
-    current_user = await _get_optional_user(request, db)
-    if current_user is None:
-        return _login_redirect()
-
-    settings = get_settings()
-
-    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
-    tenant = result.scalar_one_or_none()
-    plan = tenant.plan if tenant else "free"
-
-    return templates.TemplateResponse(
-        request,
-        "cloud/billing.html",
-        {
-            "current_user": current_user,
-            "plan": plan,
-            "self_hosted": settings.SELF_HOSTED,
-            "stripe_enabled": bool(settings.STRIPE_SECRET_KEY),
-        },
-    )
-
-
-# ---------------------------------------------------------------------------
 # Sync Status
 # ---------------------------------------------------------------------------
 
@@ -452,7 +419,6 @@ async def sync_status_page(
         "entries_by_kind": {},
         "highest_change_seq": 0,
     }
-    devices: list = []
 
     if tenant:
         schema = validate_schema_name(tenant.schema_name)
@@ -484,16 +450,11 @@ async def sync_status_page(
         except Exception as exc:
             logger.warning("Sync stats query failed: %s", exc)
 
-        # Fetch devices
-        device_result = await db.execute(select(Device).where(Device.tenant_id == current_user.tenant_id))
-        devices = list(device_result.scalars().all())
-
     return templates.TemplateResponse(
         request,
         "cloud/sync_status.html",
         {
             "current_user": current_user,
             "sync_stats": sync_stats,
-            "devices": devices,
         },
     )

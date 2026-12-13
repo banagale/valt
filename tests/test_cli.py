@@ -323,7 +323,6 @@ def test_status_with_config(tmp_path: Path) -> None:
     mock_status_resp.entries_by_producer = {"claude": 3, "cursor": 2}
     mock_status_resp.entries_by_kind = {"note": 4, "cmd": 1}
     mock_status_resp.highest_change_seq = 7
-    mock_status_resp.devices = []
 
     runner = make_runner()
     with patch("valt.cli.Valt") as mock_valt_cls:
@@ -337,6 +336,36 @@ def test_status_with_config(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "5" in result.output
+    assert "Device" not in result.output
+
+
+def test_status_json_has_no_devices(tmp_path: Path) -> None:
+    from valt.client import SyncStatus
+
+    status_resp = SyncStatus(
+        total_entries=3,
+        entries_by_producer={"example": 3},
+        entries_by_kind={"task": 3},
+        highest_change_seq=9,
+    )
+
+    runner = make_runner()
+    with patch("valt.cli.Valt") as mock_valt_cls:
+        mock_instance = MagicMock()
+        mock_instance.sync.status.return_value = status_resp
+        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
+        mock_instance.__exit__ = MagicMock(return_value=False)
+        mock_valt_cls.from_config.return_value = mock_instance
+
+        result = runner.invoke(cli, ["status", "--json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {
+        "total_entries": 3,
+        "entries_by_producer": {"example": 3},
+        "entries_by_kind": {"task": 3},
+        "highest_change_seq": 9,
+    }
 
 
 # ---------------------------------------------------------------------------

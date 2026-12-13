@@ -34,13 +34,12 @@ def _configure_test_env() -> None:
 def _reset_settings_cache_around_each_test() -> None:
     """Snapshot env + clear settings cache before each test, restore after.
 
-    Several tests mutate env vars (SELF_HOSTED, ENABLE_REGISTRATION,
+    Several tests mutate env vars (ENABLE_REGISTRATION,
     SESSION_COOKIE_SECURE) and rely on get_settings.cache_clear(). If a
     test forgets to restore, the leak corrupts later tests. This fixture
     snapshots and restores the relevant subset.
     """
     snapshot_keys = {
-        "SELF_HOSTED",
         "ENABLE_REGISTRATION",
         "SESSION_COOKIE_SECURE",
         "ENABLE_DOCS",
@@ -69,7 +68,7 @@ def create_test_app() -> FastAPI:
 
     import valt
     from valt.server.middleware.request_id import RequestIDMiddleware
-    from valt.server.routers import account, auth, billing, dashboard, health, search, sync
+    from valt.server.routers import account, auth, dashboard, health, search, sync
 
     _configure_test_env()
     settings = get_settings()
@@ -111,7 +110,6 @@ def create_test_app() -> FastAPI:
     app.include_router(account.router)
     app.include_router(sync.router)
     app.include_router(search.router)
-    app.include_router(billing.router)
     app.include_router(dashboard.router)
 
     # Mount static so the dashboard's `<link rel="stylesheet" href="/static/...">`

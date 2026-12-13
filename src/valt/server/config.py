@@ -13,15 +13,12 @@ class Settings(BaseSettings):
     API_SECRET_KEY: str = ""
     ENABLE_REGISTRATION: bool = False
     ENABLE_DOCS: bool = False
-    SELF_HOSTED: bool = False
     ALLOWED_ORIGINS: str = "http://localhost:3000"
     LOG_LEVEL: str = "info"
     LOG_FORMAT: str = "text"
     JWT_TOKEN_EXPIRE_HOURS: int = 24
     JWT_ALGORITHM: str = "HS256"
     SESSION_COOKIE_SECURE: bool = True
-    STRIPE_SECRET_KEY: str = ""
-    STRIPE_WEBHOOK_SECRET: str = ""
     SENTRY_DSN: str = ""
     ERROR_MONITORING_ENABLED: bool = False
 

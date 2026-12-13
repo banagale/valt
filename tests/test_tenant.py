@@ -59,3 +59,14 @@ async def test_two_tenants_with_same_long_prefix_get_distinct_schemas() -> None:
     first = await create_tenant(_mock_db(), "u1", "n", f"{'a' * 64}-00000001")
     second = await create_tenant(_mock_db(), "u2", "n", f"{'a' * 64}-00000002")
     assert first.schema_name[:63] != second.schema_name[:63]
+
+
+@pytest.mark.asyncio
+async def test_new_tenant_entries_table_has_no_device_id() -> None:
+    db = _mock_db()
+
+    await create_tenant(db, user_id="user-1", name="example", slug="example")
+
+    ddl = " ".join(str(call.args[0]) for call in db.execute.await_args_list)
+    assert ".entries (" in ddl
+    assert "device_id" not in ddl

@@ -68,15 +68,6 @@ class PullResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class DeviceInfo(BaseModel):
-    """A registered device."""
-
-    device_id: str
-    name: str
-    last_seen_at: datetime | None = None
-    created_at: datetime
-
-
 class SyncStatus(BaseModel):
     """Aggregate sync status for a tenant."""
 
@@ -84,7 +75,6 @@ class SyncStatus(BaseModel):
     entries_by_producer: dict[str, int]
     entries_by_kind: dict[str, int]
     highest_change_seq: int
-    devices: list[DeviceInfo]
 
 
 # ---------------------------------------------------------------------------

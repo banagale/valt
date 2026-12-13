@@ -98,7 +98,6 @@ def _build_user_and_tenant(user_data: dict | None) -> tuple[object | None, objec
     tenant.id = user_data["tenant_id"]
     tenant.owner_id = user_data["user_id"]
     tenant.schema_name = user_data["schema_name"]
-    tenant.plan = "free"
     tenant.is_active = True
     return user, tenant
 
@@ -329,16 +328,20 @@ async def test_get_settings_redirects_when_unauthenticated(
 
 
 @pytest.mark.asyncio
-async def test_get_billing_redirects_when_unauthenticated(
-    dashboard_client: AsyncClient,
-) -> None:
-    """GET /cloud/billing without a session bounces to login.
-
-    Smoke test that catches future TemplateResponse / template path regressions
-    on the billing page (which was also affected by the Starlette 1.0 fix).
-    """
-    resp = await dashboard_client.get("/cloud/billing", follow_redirects=False)
-    assert resp.status_code in (302, 401), resp.text
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/cloud/billing"),
+        ("POST", "/api/v1/billing/checkout"),
+        ("POST", "/api/v1/billing/portal"),
+        ("GET", "/api/v1/billing/subscription"),
+        ("POST", "/api/v1/billing/webhook"),
+    ],
+)
+async def test_billing_routes_are_gone(dashboard_client: AsyncClient, method: str, path: str) -> None:
+    """Billing was removed; its former routes fall through to ordinary 404s."""
+    resp = await dashboard_client.request(method, path, follow_redirects=False)
+    assert resp.status_code == 404, resp.text
 
 
 @pytest.mark.asyncio
@@ -347,10 +350,64 @@ async def test_get_sync_redirects_when_unauthenticated(
 ) -> None:
     """GET /cloud/sync without a session bounces to login.
 
-    Same rationale as the billing smoke above.
+    Smoke test that catches future TemplateResponse / template path regressions
+    on the sync page (which was affected by the Starlette 1.0 fix).
     """
     resp = await dashboard_client.get("/cloud/sync", follow_redirects=False)
     assert resp.status_code in (302, 401), resp.text
+
+
+@pytest.mark.asyncio
+async def test_sync_page_shows_entry_aggregates_without_devices(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authenticated sync page renders totals, producers and kinds, and no devices card or table."""
+    import valt.server.routers.dashboard as dashboard_mod
+    from valt.server.middleware.jwt_auth import CurrentUser
+    from valt.server.models import Tenant
+
+    async def signed_in(request, db):
+        return CurrentUser(user_id="user-1", tenant_id="tenant-1", email="user@example.test")
+
+    monkeypatch.setattr(dashboard_mod, "_get_optional_user", signed_in)
+
+    tenant = MagicMock(spec=Tenant)
+    tenant.schema_name = "t_example"
+
+    async def execute(query, *args, **kwargs):
+        sql = str(query)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = tenant
+        if "GROUP BY producer" in sql:
+            result.fetchall.return_value = [("example-producer", 3)]
+        elif "GROUP BY kind" in sql:
+            result.fetchall.return_value = [("example-kind", 3)]
+        elif "MAX(change_seq)" in sql:
+            result.scalar.return_value = 42
+        else:
+            result.scalar.return_value = 3
+        return result
+
+    db = MagicMock()
+    db.execute = execute
+
+    async def _get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        resp = await dashboard_client.get("/cloud/sync", follow_redirects=False)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert resp.status_code == 200, resp.text
+    assert "example-producer" in resp.text
+    assert "example-kind" in resp.text
+    assert "42" in resp.text
+    assert "Total entries" in resp.text
+    assert "device" not in resp.text.replace("width=device-width", "").lower()
 
 
 def test_test_app_router_parity_with_production() -> None:
@@ -613,6 +670,10 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
             f"SESSION_COOKIE_SECURE={secure_value}; expected "
             f"{expected_settings_status}. Body: {settings_resp.text[:200]}"
         )
+        if expected_settings_status == 200:
+            assert 'href="/cloud/sync"' in settings_resp.text
+            assert "/cloud/billing" not in settings_resp.text
+            assert "Billing" not in settings_resp.text
         if expected_settings_status == 302:
             # The bounce target is /cloud/login (the silent-failure UX
             # users actually saw before the fix landed).

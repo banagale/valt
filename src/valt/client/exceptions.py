@@ -53,23 +53,6 @@ class ValtStaleCursorError(ValtError):
     """
 
 
-class ValtPlanLimitError(ValtError):
-    """402: Plan limit exceeded."""
-
-    def __init__(
-        self,
-        message: str,
-        limit: str = "",
-        current: int = 0,
-        max_allowed: int = 0,
-        **kwargs: object,
-    ) -> None:
-        self.limit = limit
-        self.current = current
-        self.max_allowed = max_allowed
-        super().__init__(message, **kwargs)  # type: ignore[arg-type]
-
-
 class ValtRateLimitError(ValtError):
     """429: Rate limit exceeded."""
 

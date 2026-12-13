@@ -13,7 +13,6 @@ from valt.client.exceptions import (
     ValtError,
     ValtForbiddenError,
     ValtNotFoundError,
-    ValtPlanLimitError,
     ValtRateLimitError,
     ValtServerError,
     ValtStaleCursorError,
@@ -66,14 +65,6 @@ def request(
     match resp.status_code:
         case 401:
             raise ValtAuthError(msg, **_common_kwargs)
-        case 402:
-            raise ValtPlanLimitError(
-                msg,
-                limit=str(body.get("limit", "")),
-                current=int(body.get("current", 0)),
-                max_allowed=int(body.get("max", 0)),
-                **_common_kwargs,
-            )
         case 403:
             raise ValtForbiddenError(msg, **_common_kwargs)
         case 404:

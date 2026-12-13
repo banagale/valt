@@ -15,7 +15,7 @@ from valt.server.config import get_settings, validate_secret_key
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
 from valt.server.monitoring import init_sentry
-from valt.server.routers import account, auth, billing, dashboard, health, search, sync
+from valt.server.routers import account, auth, dashboard, health, search, sync
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +111,6 @@ def create_app() -> FastAPI:
     app.include_router(account.router)
     app.include_router(sync.router)
     app.include_router(search.router)
-    app.include_router(billing.router)
     app.include_router(dashboard.router)
 
     # Static files (dashboard CSS, etc.)

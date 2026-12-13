@@ -93,7 +93,6 @@ async def create_tenant(
             content_hash VARCHAR(64) NOT NULL,
             content TEXT NOT NULL,
             metadata JSONB,
-            device_id VARCHAR(255),
             version INTEGER DEFAULT 1,
             is_deleted BOOLEAN DEFAULT FALSE,
             created_at TIMESTAMPTZ DEFAULT now(),
