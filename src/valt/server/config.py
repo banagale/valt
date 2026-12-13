@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "info"
     LOG_FORMAT: str = "text"
     JWT_TOKEN_EXPIRE_HOURS: int = 24
-    JWT_ALGORITHM: str = "HS256"
     SESSION_COOKIE_SECURE: bool = True
     SENTRY_DSN: str = ""
     ERROR_MONITORING_ENABLED: bool = False

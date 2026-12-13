@@ -102,7 +102,7 @@ async def register(
 
     # Create user
     hashed = hash_password(body.password)
-    user = User(email=body.email, hashed_password=hashed)
+    user = User(email=body.email, hashed_password=hashed, token_version=0)
     db.add(user)
     await db.flush()  # Get user.id assigned
 
@@ -117,7 +117,7 @@ async def register(
     logger.info("Registered user=%s tenant=%s", user.id, tenant.id)
 
     # Return JWT + set session cookie
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     _set_session_cookie(response, token)
     return LoginResponse(access_token=token)
 
@@ -159,7 +159,7 @@ async def login(
             detail="No active tenant found for user",
         )
 
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
 
     _set_session_cookie(response, token)
 

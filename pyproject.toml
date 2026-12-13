@@ -42,11 +42,10 @@ server = [
     "asyncpg>=0.31",
     "alembic>=1.18",
     "pydantic-settings>=2.13",
-    "python-jose[cryptography]>=3.5",
+    "pyjwt>=2.10",
     "bcrypt>=5.0",
     "python-multipart>=0.0.22",
     "jinja2>=3.1.6",
-    "itsdangerous>=2.2",
     "email-validator>=2.3",
 ]
 dev = [
@@ -63,11 +62,10 @@ dev = [
     "asyncpg>=0.31",
     "alembic>=1.18",
     "pydantic-settings>=2.13",
-    "python-jose[cryptography]>=3.5",
+    "pyjwt>=2.10",
     "bcrypt>=5.0",
     "python-multipart>=0.0.22",
     "jinja2>=3.1.6",
-    "itsdangerous>=2.2",
     "email-validator>=2.3",
 ]
 

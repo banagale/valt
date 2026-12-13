@@ -1,4 +1,4 @@
-"""Seeded upgrade/downgrade proof for Alembic migration 004 on a real PostgreSQL.
+"""Seeded upgrade/downgrade proof for Alembic migrations 004+ on a real PostgreSQL.
 
 Run against a disposable, empty database (CI's migration-smoke service, or a
 throwaway local container):
@@ -19,7 +19,9 @@ The script refuses to touch a database that already has tables. It:
 4. Creates a tenant with the current code (no device_id), downgrades to 003
    and checks that structure (not data) is restored, including device_id on
    that new tenant.
-5. Upgrades to head again and runs ``alembic check``.
+5. Upgrades to 004 again, then to head, and checks the later revisions
+   (users.token_version), including a downgrade to 004 and back.
+6. Runs ``alembic check``.
 """
 
 from __future__ import annotations
@@ -199,6 +201,28 @@ async def create_current_tenant() -> str:
         await engine.dispose()
 
 
+async def check_token_version(conn: asyncpg.Connection) -> None:
+    print("== upgrade head: users.token_version", flush=True)
+    alembic("upgrade", "head")
+    check(await column_exists(conn, "public", "users", "token_version"), "users.token_version added")
+    check(
+        await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-1'") == 0,
+        "existing user starts at token_version 0",
+    )
+    await conn.execute("INSERT INTO users (id, email, hashed_password) VALUES ('user-2', 'two@example.test', 'x')")
+    check(
+        await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-2'") == 0,
+        "new user defaults to token_version 0",
+    )
+    await conn.execute("DELETE FROM users WHERE id = 'user-2'")
+
+    print("== downgrade 004 and upgrade head", flush=True)
+    alembic("downgrade", "004")
+    check(not await column_exists(conn, "public", "users", "token_version"), "users.token_version dropped")
+    alembic("upgrade", "head")
+    check(await column_exists(conn, "public", "users", "token_version"), "users.token_version restored")
+
+
 async def main() -> None:
     conn = await asyncpg.connect(asyncpg_dsn(database_url()))
     try:
@@ -214,15 +238,15 @@ async def main() -> None:
             "INSERT INTO tenants (id, name, slug, schema_name, owner_id) "
             "VALUES ('tenant-bad', 'Bad', 'bad', 'Bad-Name', 'user-1')"
         )
-        alembic("upgrade", "head", expect_failure=True)
+        alembic("upgrade", "004", expect_failure=True)
         check(await version(conn) == "003", "still at 003")
         check(await table_exists(conn, "public.devices"), "devices untouched")
         check(await column_exists(conn, "public", "tenants", "plan"), "tenants.plan untouched")
         check(await column_exists(conn, ACTIVE_SCHEMA, "entries", "device_id"), "tenant device_id untouched")
         await conn.execute("DELETE FROM tenants WHERE id = 'tenant-bad'")
 
-        print("== upgrade head", flush=True)
-        alembic("upgrade", "head")
+        print("== upgrade 004", flush=True)
+        alembic("upgrade", "004")
         await assert_retired_state_absent(conn, (ACTIVE_SCHEMA, INACTIVE_SCHEMA))
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
@@ -257,11 +281,13 @@ async def main() -> None:
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
 
-        print("== upgrade head again", flush=True)
-        alembic("upgrade", "head")
+        print("== upgrade 004 again", flush=True)
+        alembic("upgrade", "004")
         await assert_retired_state_absent(conn, registered)
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
+
+        await check_token_version(conn)
     finally:
         await conn.close()
 

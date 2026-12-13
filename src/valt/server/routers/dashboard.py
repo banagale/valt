@@ -9,7 +9,6 @@ import bcrypt
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from jose import JWTError
 from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,8 +18,9 @@ from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import (
     COOKIE_NAME,
     CurrentUser,
+    InvalidSession,
     create_access_token,
-    decode_access_token,
+    resolve_session,
 )
 from valt.server.models import ApiKey, Tenant, User
 from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
@@ -45,41 +45,18 @@ async def _get_optional_user(
     request: Request,
     db: AsyncSession,
 ) -> CurrentUser | None:
-    """Return the current user from cookie, or None if not authenticated."""
+    """Return the current user from cookie, or None if not authenticated.
+
+    Uses the same resolver as the API, so a revoked, expired or foreign
+    session, or an inactive user or tenant, never reaches a dashboard page.
+    """
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         return None
     try:
-        payload = decode_access_token(token)
-    except JWTError:
+        return await resolve_session(db, token)
+    except InvalidSession:
         return None
-
-    user_id = payload.get("sub")
-    tenant_id = payload.get("tenant_id")
-    if not user_id or not tenant_id:
-        return None
-
-    # Re-validate that the JWT's tenant_id still belongs to this user AND
-    # that both user and tenant are active. Without this re-check, sessions
-    # outlive tenant ownership changes / deactivations: a JWT issued before
-    # the tenant was disabled would continue to authorize dashboard actions
-    # against that tenant's data.
-    result = await db.execute(
-        select(User, Tenant)
-        .join(Tenant, Tenant.owner_id == User.id)
-        .where(
-            User.id == user_id,
-            User.is_active.is_(True),
-            Tenant.id == tenant_id,
-            Tenant.is_active.is_(True),
-        )
-    )
-    row = result.one_or_none()
-    if row is None:
-        return None
-    user, _tenant = row
-
-    return CurrentUser(user_id=user_id, tenant_id=tenant_id, email=user.email)
 
 
 def _login_redirect() -> RedirectResponse:
@@ -156,7 +133,7 @@ async def login_submit(
             status_code=500,
         )
 
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)
     _set_session_cookie(response, token)
     logger.info("Dashboard login: user=%s", user.id)
@@ -215,7 +192,7 @@ async def register_submit(
         return _error("Email is already registered.")
 
     hashed = hash_password(password)
-    user = User(email=email, hashed_password=hashed)
+    user = User(email=email, hashed_password=hashed, token_version=0)
     db.add(user)
     await db.flush()
 
@@ -226,7 +203,7 @@ async def register_submit(
 
     logger.info("Dashboard registration: user=%s tenant=%s", user.id, tenant.id)
 
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)
     _set_session_cookie(response, token)
     return response

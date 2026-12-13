@@ -126,7 +126,10 @@ async def update_account(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> AccountResponse:
-    """Update email or password. current_password is always required."""
+    """Update email or password. current_password is always required.
+
+    A password change signs out every session, including this one.
+    """
     result = await db.execute(select(User).where(User.id == current_user.user_id))
     user = result.scalar_one_or_none()
     if user is None:
@@ -154,6 +157,8 @@ async def update_account(
 
     if body.password is not None:
         updates["hashed_password"] = hash_password(body.password)
+        # Revoke every session, the caller's included; no replacement is issued.
+        updates["token_version"] = User.token_version + 1
         logger.info("Account password update: user=%s", current_user.user_id)
 
     if updates:

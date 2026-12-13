@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, Mock
 
+import jwt
 import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient
-from jose import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from valt.server.config import get_settings
@@ -219,7 +220,7 @@ async def test_api_key_auth_rejects_bearer_without_token(client: AsyncClient) ->
 def test_create_access_token_returns_string() -> None:
     """create_access_token returns a non-empty string."""
     get_settings.cache_clear()
-    token = create_access_token(user_id="user-123", tenant_id="tenant-456")
+    token = create_access_token(user_id="user-123", tenant_id="tenant-456", token_version=0)
     assert isinstance(token, str)
     assert len(token) > 0
 
@@ -227,43 +228,94 @@ def test_create_access_token_returns_string() -> None:
 def test_create_and_decode_access_token_roundtrip() -> None:
     """A token created by create_access_token can be decoded by decode_access_token."""
     get_settings.cache_clear()
-    token = create_access_token(user_id="user-abc", tenant_id="tenant-xyz")
+    token = create_access_token(user_id="user-abc", tenant_id="tenant-xyz", token_version=3)
     payload = decode_access_token(token)
     assert payload["sub"] == "user-abc"
     assert payload["tenant_id"] == "tenant-xyz"
+    assert payload["token_version"] == 3
+
+
+def test_access_token_header_is_hs256() -> None:
+    """Sessions are signed with HS256, whatever the environment says."""
+    token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
+    assert jwt.get_unverified_header(token)["alg"] == "HS256"
 
 
 def test_decoded_token_has_expiry() -> None:
     """A decoded access token contains an 'exp' claim."""
     get_settings.cache_clear()
-    token = create_access_token(user_id="user-1", tenant_id="tenant-1")
+    token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
     payload = decode_access_token(token)
     assert "exp" in payload
 
 
-def test_decode_token_rejects_tampered_signature() -> None:
-    """decode_access_token raises JWTError when the token signature is invalid."""
-    from jose import JWTError
+def _claims(**overrides: object) -> dict:
+    claims: dict = {
+        "sub": "user-1",
+        "tenant_id": "tenant-1",
+        "token_version": 0,
+        "exp": datetime.now(UTC) + timedelta(hours=1),
+    }
+    claims.update(overrides)
+    return {k: v for k, v in claims.items() if v is not None}
 
+
+def test_decode_token_rejects_tampered_signature() -> None:
+    """decode_access_token raises InvalidTokenError when the token signature is invalid."""
     get_settings.cache_clear()
-    token = create_access_token(user_id="user-1", tenant_id="tenant-1")
+    token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
 
     # Tamper with the last few characters of the signature
     tampered = token[:-4] + "XXXX"
 
-    with pytest.raises(JWTError):
+    with pytest.raises(jwt.InvalidTokenError):
         decode_access_token(tampered)
 
 
 def test_decode_token_signed_with_wrong_key_raises() -> None:
-    """decode_access_token raises JWTError for a token signed with a different secret."""
-    from jose import JWTError
+    """decode_access_token raises InvalidTokenError for a token signed with a different secret."""
+    token = jwt.encode(_claims(), "wrong-secret-of-adequate-length-0123456789", algorithm="HS256")
 
-    settings = get_settings()
-    payload = {"sub": "user-1", "tenant_id": "tenant-1"}
-    token = jwt.encode(payload, "wrong-secret", algorithm=settings.JWT_ALGORITHM)
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_access_token(token)
 
-    with pytest.raises(JWTError):
+
+@pytest.mark.parametrize("algorithm", ["HS384"])
+def test_decode_token_rejects_other_algorithms(algorithm: str) -> None:
+    """A token signed with the right key but another algorithm is refused."""
+    token = jwt.encode(_claims(), get_settings().API_SECRET_KEY, algorithm=algorithm)
+
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_access_token(token)
+
+
+def test_decode_token_rejects_unsigned_token() -> None:
+    """An alg=none token is refused."""
+    token = jwt.encode(_claims(), None, algorithm="none")
+
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_access_token(token)
+
+
+def test_decode_token_rejects_expired_token() -> None:
+    token = jwt.encode(
+        _claims(exp=datetime.now(UTC) - timedelta(seconds=5)),
+        get_settings().API_SECRET_KEY,
+        algorithm="HS256",
+    )
+
+    with pytest.raises(jwt.ExpiredSignatureError):
+        decode_access_token(token)
+
+
+@pytest.mark.parametrize("claim", ["sub", "tenant_id", "exp", "token_version"])
+def test_decode_token_rejects_missing_claim(claim: str) -> None:
+    """Every session claim is required; tokens issued before token_version existed are refused."""
+    claims = _claims()
+    del claims[claim]
+    token = jwt.encode(claims, get_settings().API_SECRET_KEY, algorithm="HS256")
+
+    with pytest.raises(jwt.MissingRequiredClaimError):
         decode_access_token(token)
 
 
@@ -285,13 +337,14 @@ async def test_jwt_auth_rejects_tenant_not_owned_by_user() -> None:
     test_app = create_test_app()
 
     # Now create token with the test settings
-    token = create_access_token(user_id="user-1", tenant_id="tenant-1")
+    token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
 
     # Mock user lookup (user exists, active)
     mock_user = MagicMock()
     mock_user.id = "user-1"
     mock_user.email = "user1@example.com"
     mock_user.is_active = True
+    mock_user.token_version = 0
 
     # Mock tenant lookup (tenant exists but owned by different user)
     mock_tenant = MagicMock()
@@ -349,3 +402,140 @@ async def test_api_key_auth_requires_active_tenant(app: FastAPI, client: AsyncCl
     sql = str(session.execute.await_args.args[0])
     assert "tenants.id = api_keys.tenant_id AND tenants.is_active IS true" in sql
     session.commit.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Session revocation on password change
+# ---------------------------------------------------------------------------
+
+OLD_PASSWORD = "correct-horse-battery"
+
+
+class _AccountDb:
+    """Fake session holding one user and one tenant; applies UPDATEs to the user."""
+
+    def __init__(self) -> None:
+        import bcrypt
+        from sqlalchemy.sql.dml import Update
+
+        from valt.server.models import Tenant, User
+
+        self._update_type = Update
+        self.user = MagicMock(spec=User)
+        self.user.id = "user-1"
+        self.user.email = "user@example.test"
+        self.user.is_active = True
+        self.user.is_verified = False
+        self.user.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        self.user.token_version = 0
+        self.user.hashed_password = bcrypt.hashpw(OLD_PASSWORD.encode(), bcrypt.gensalt(rounds=4)).decode()
+        self.tenant = MagicMock(spec=Tenant)
+        self.tenant.id = "tenant-1"
+        self.tenant.owner_id = "user-1"
+        self.tenant.is_active = True
+        self.tenant.name = "Example"
+        self.tenant.slug = "example"
+        self.updates: list[str] = []
+
+    async def execute(self, query, *args, **kwargs):
+        from sqlalchemy.dialects import postgresql
+
+        compiled = query.compile(dialect=postgresql.dialect())
+        sql = str(compiled)
+        result = MagicMock()
+        if isinstance(query, self._update_type):
+            self.updates.append(sql)
+            if "token_version=(users.token_version +" in sql:
+                self.user.token_version += 1
+            if "hashed_password" in compiled.params:
+                self.user.hashed_password = compiled.params["hashed_password"]
+            if "email" in compiled.params:
+                self.user.email = compiled.params["email"]
+            return result
+        if "FROM tenants" in sql:
+            result.scalar_one_or_none.return_value = self.tenant
+        elif "users.email =" in sql:
+            result.scalar_one_or_none.return_value = None
+        else:
+            result.scalar_one_or_none.return_value = self.user
+        return result
+
+    async def commit(self) -> None:
+        pass
+
+    async def refresh(self, obj) -> None:
+        pass
+
+
+def _account_client(fake: _AccountDb):
+    from httpx import ASGITransport
+    from httpx import AsyncClient as TestClient
+
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+
+    test_app = create_test_app()
+
+    async def override_get_db():
+        yield fake
+
+    test_app.dependency_overrides[get_db] = override_get_db
+    return TestClient(transport=ASGITransport(app=test_app), base_url="http://testserver")
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Origin": "http://testserver"}
+
+
+@pytest.mark.asyncio
+async def test_password_change_revokes_existing_sessions() -> None:
+    """A token issued before a password change is refused after it, the caller's included."""
+    fake = _AccountDb()
+    async with _account_client(fake) as ac:
+        old_token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
+        assert (await ac.get("/api/v1/account", headers=_bearer(old_token))).status_code == 200
+
+        resp = await ac.patch(
+            "/api/v1/account",
+            json={"password": "a-new-password-123", "current_password": OLD_PASSWORD},
+            headers=_bearer(old_token),
+        )
+        assert resp.status_code == 200, resp.text
+        assert "access_token" not in resp.json()
+        assert fake.user.token_version == 1
+        # Hash and version change in one statement.
+        assert len(fake.updates) == 1
+
+        refused = await ac.get("/api/v1/account", headers=_bearer(old_token))
+        assert refused.status_code == 401
+
+        new_token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=1)
+        assert (await ac.get("/api/v1/account", headers=_bearer(new_token))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_email_only_change_keeps_session() -> None:
+    fake = _AccountDb()
+    async with _account_client(fake) as ac:
+        token = create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=0)
+        resp = await ac.patch(
+            "/api/v1/account",
+            json={"email": "other@example.com", "current_password": OLD_PASSWORD},
+            headers=_bearer(token),
+        )
+        assert resp.status_code == 200, resp.text
+        assert fake.user.token_version == 0
+        assert all("token_version" not in sql for sql in fake.updates)
+        assert (await ac.get("/api/v1/account", headers=_bearer(token))).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_stale_token_version_refused_on_dashboard() -> None:
+    """The dashboard uses the same resolver, so a revoked session bounces to login."""
+    fake = _AccountDb()
+    fake.user.token_version = 2
+    async with _account_client(fake) as ac:
+        ac.cookies.set("valt_session", create_access_token(user_id="user-1", tenant_id="tenant-1", token_version=1))
+        resp = await ac.get("/cloud/settings", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/cloud/login"

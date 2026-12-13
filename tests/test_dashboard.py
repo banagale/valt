@@ -94,6 +94,7 @@ def _build_user_and_tenant(user_data: dict | None) -> tuple[object | None, objec
     user.hashed_password = user_data["password_hash"]
     user.is_active = True
     user.is_verified = True
+    user.token_version = 0
     tenant = MagicMock(spec=Tenant)
     tenant.id = user_data["tenant_id"]
     tenant.owner_id = user_data["user_id"]
@@ -171,8 +172,9 @@ def _mock_db_for_login_then_settings(user_data: dict) -> Callable:
         side_effect=[
             _make_scalar(user),  # request 1, query 1: login user lookup
             _make_scalar(tenant),  # request 1, query 2: tenant lookup
-            _make_scalar(user),  # request 2, query 1: _get_optional_user JOIN
-            _make_scalar(None),  # request 2, query 2: api keys SELECT (empty list)
+            _make_scalar(user),  # request 2, query 1: session user lookup
+            _make_scalar(tenant),  # request 2, query 2: session tenant lookup
+            _make_scalar(None),  # request 2, query 3: api keys SELECT (empty list)
             _make_scalar(None),  # safety pad
             _make_scalar(None),
         ]
@@ -228,8 +230,9 @@ def _mock_db_for_login_then_create_api_key(user_data: dict) -> Callable:
         side_effect=[
             _make_scalar(user),  # request 1, query 1: login user lookup
             _make_scalar(tenant),  # request 1, query 2: tenant lookup
-            _make_scalar(user),  # request 2, query 1: _get_optional_user JOIN
-            _make_keys_listing_result(),  # request 2, query 2: ApiKey list (lazy)
+            _make_scalar(user),  # request 2, query 1: session user lookup
+            _make_scalar(tenant),  # request 2, query 2: session tenant lookup
+            _make_keys_listing_result(),  # request 2, query 3: ApiKey list (lazy)
             _make_scalar(None),  # safety pad
         ]
     )
