@@ -1,4 +1,4 @@
-"""Account API responses: tenant name and slug, nothing billing-related."""
+"""Account profile, metadata export and deactivation tests."""
 
 from __future__ import annotations
 
@@ -18,9 +18,10 @@ from valt.server.models import Tenant, User
 
 PASSWORD = "correct-horse-battery"
 ORIGIN = {"Origin": "http://testserver"}
+NON_EXPORT_FIELDS = ("placeholder-password-hash", "placeholder-key-secret", "tenant_example")
 
 
-def _app() -> FastAPI:
+def _app(*, export_fixture: bool = False) -> FastAPI:
     """Test app whose DB returns one user and one tenant, chosen by the queried table."""
     user = MagicMock(spec=User)
     user.id = "user-1"
@@ -35,6 +36,9 @@ def _app() -> FastAPI:
     tenant.id = "tenant-1"
     tenant.name = "Example"
     tenant.slug = "example"
+    if export_fixture:
+        user.hashed_password, api_key, tenant.schema_name = NON_EXPORT_FIELDS
+        tenant.api_keys = [Mock(key_hash=api_key)]
 
     async def execute(query, *args, **kwargs):
         result = MagicMock()
@@ -80,11 +84,22 @@ async def test_patch_account_tenant_has_name_and_slug_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_export_tenant_has_name_and_slug_only() -> None:
-    async with _client(_app()) as ac:
+async def test_export_has_only_allowlisted_metadata() -> None:
+    async with _client(_app(export_fixture=True)) as ac:
         resp = await ac.get("/api/v1/account/export")
     assert resp.status_code == 200, resp.text
-    assert resp.json()["account"]["tenant"] == EXPECTED_TENANT
+    body = resp.json()
+    assert set(body) == {"account", "exported_at"}
+    assert datetime.fromisoformat(body["exported_at"]).tzinfo is not None
+    assert body["account"] == {
+        "id": "user-1",
+        "email": "user@example.test",
+        "is_active": True,
+        "is_verified": False,
+        "created_at": "2026-01-01T00:00:00Z",
+        "tenant": EXPECTED_TENANT,
+    }
+    assert all(sentinel not in resp.text for sentinel in NON_EXPORT_FIELDS)
 
 
 @pytest.mark.asyncio

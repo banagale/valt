@@ -55,8 +55,28 @@ class DeleteAccountResponse(BaseModel):
     message: str
 
 
+class ExportTenant(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str
+    slug: str
+
+
+class ExportAccount(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    id: str
+    email: str
+    is_active: bool
+    is_verified: bool
+    created_at: datetime
+    tenant: ExportTenant
+
+
 class ExportResponse(BaseModel):
-    account: AccountResponse
+    model_config = {"extra": "forbid"}
+
+    account: ExportAccount
     exported_at: datetime
 
 
@@ -213,24 +233,24 @@ async def export_account(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ExportResponse:
-    """GDPR data export: returns account and tenant info."""
+    """Return account and tenant metadata as JSON."""
     result = await db.execute(select(User).where(User.id == current_user.user_id))
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
-    tenant = result.scalar_one_or_none()
+    tenant_result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
+    tenant = tenant_result.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
 
-    account_data = AccountResponse(
+    account_data = ExportAccount(
         id=user.id,
         email=user.email,
         is_active=user.is_active,
         is_verified=user.is_verified,
         created_at=user.created_at,
-        tenant=TenantInfo(
+        tenant=ExportTenant(
             name=tenant.name,
             slug=tenant.slug,
         ),
