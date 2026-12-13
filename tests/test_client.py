@@ -21,6 +21,7 @@ from valt.client import (
     ValtForbiddenError,
     ValtNotFoundError,
     ValtRateLimitError,
+    ValtResponseError,
     ValtServerError,
     ValtValidationError,
 )
@@ -196,6 +197,48 @@ class TestTransport:
             sdk_request(client, "GET", "/test")
         assert exc_info.value.error_code == "example_conflict"
 
+    @pytest.mark.parametrize("failure", [httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout])
+    def test_sdk_maps_httpx_failures(self, failure: type[httpx.RequestError]) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            raise failure("interrupted", request=req)
+
+        with httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http:
+            client = Valt(api_key="vlt_example_0000", http_client=http)
+            with pytest.raises(ValtConnectionError) as exc_info:
+                client.sync.pull()
+        assert isinstance(exc_info.value.__cause__, failure)
+        assert exc_info.value.status_code is None
+        assert exc_info.value.request_id is None
+
+    @pytest.mark.parametrize(
+        ("status", "content", "error", "message"),
+        [
+            (200, b"OK", ValtResponseError, "invalid JSON"),
+            (200, b"{}", ValtResponseError, "does not match PullResponse"),
+            (200, b"[]", ValtResponseError, "does not match PullResponse"),
+            (503, b"[]", ValtServerError, "503"),
+            (503, b"null", ValtServerError, "503"),
+            (503, b"invalid-json", ValtServerError, "503"),
+            (422, b'{"detail":[{"loc":null,"msg":"Invalid value"}]}', ValtValidationError, "Invalid value"),
+        ],
+    )
+    def test_sdk_maps_invalid_response_bodies(
+        self, status: int, content: bytes, error: type[ValtError], message: str
+    ) -> None:
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                status, content=content, headers={"Content-Type": "application/json", "X-Request-ID": "example-request"}
+            )
+
+        with httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http:
+            client = Valt(api_key="vlt_example_0000", http_client=http)
+            with pytest.raises(error, match=message) as exc_info:
+                client.sync.pull()
+        assert exc_info.value.status_code == status
+        assert exc_info.value.request_id == "example-request"
+        if error is ValtServerError:
+            assert exc_info.value.body is None
+
 
 # ---------------------------------------------------------------------------
 # Config
@@ -239,11 +282,11 @@ class TestConfig:
 class TestCursorStore:
     def test_file_cursor_store_roundtrip(self, tmp_path: Path) -> None:
         store = FileCursorStore(tmp_path / "cursors.json")
-        assert store.get("bloon") == 0
-        store.set(42, "bloon")
-        assert store.get("bloon") == 42
+        assert store.get("example") == 0
+        store.set(42, "example")
+        assert store.get("example") == 42
         store.set(100, "other")
-        assert store.get("bloon") == 42
+        assert store.get("example") == 42
         assert store.get("other") == 100
 
     def test_file_cursor_store_default_key(self, tmp_path: Path) -> None:
@@ -261,6 +304,17 @@ class TestCursorStore:
 
 
 class TestValtClient:
+    def test_invalid_base_url(self) -> None:
+        with pytest.raises(ValtConnectionError, match="Invalid Valt server URL"):
+            Valt(api_key="vlt_example_0000", base_url="https://valt.example.com:invalid")
+
+    def test_from_config_rejects_non_object(self, tmp_path: Path) -> None:
+        config = tmp_path / "config.json"
+        config.write_text("[]")
+
+        with pytest.raises(ValtError, match="expected a JSON object"):
+            Valt.from_config(str(config))
+
     def test_explicit_construction(self) -> None:
         client = Valt(api_key="vlt_test", base_url="https://example.com")
         assert client._api_key == "vlt_test"
@@ -367,7 +421,7 @@ class TestSyncStatus:
 
 class TestModels:
     def test_entry_defaults(self) -> None:
-        e = Entry(producer="bloon", kind="task", source_id="pd-1", content="{}")
+        e = Entry(producer="example", kind="task", source_id="pd-1", content="{}")
         assert e.schema_version == 1
         assert e.is_deleted is False
         assert e.metadata is None

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from valt.client.exceptions import (
     ValtAuthError,
@@ -14,6 +15,7 @@ from valt.client.exceptions import (
     ValtForbiddenError,
     ValtNotFoundError,
     ValtRateLimitError,
+    ValtResponseError,
     ValtServerError,
     ValtStaleCursorError,
     ValtValidationError,
@@ -37,6 +39,10 @@ def request(
         raise ValtConnectionError(
             f"Invalid server URL {str(client.base_url)!r}: use http:// or https://, e.g. https://valt.example.com"
         ) from exc
+    except httpx.RequestError as exc:
+        raise ValtConnectionError(f"Request to {client.base_url} failed ({exc})") from exc
+    except (TypeError, ValueError) as exc:
+        raise ValtValidationError("Could not encode the Valt request") from exc
 
     # Only 2xx is success. 3xx redirects are unexpected from an API.
     if 200 <= resp.status_code < 300:
@@ -46,11 +52,14 @@ def request(
 
     # Parse response body for machine-readable error context.
     body: dict[str, Any] = {}
-    if resp.headers.get("content-type", "").startswith("application/json"):
+    if resp.headers.get("content-type", "").lower().startswith("application/json"):
         try:
-            body = resp.json()
-        except Exception:  # noqa: BLE001
-            body = {}
+            decoded = resp.json()
+        except (ValueError, RecursionError):
+            pass
+        else:
+            if isinstance(decoded, dict):
+                body = decoded
 
     error_code = str(body.get("error") or body.get("error_code") or "")
     msg = f"{resp.status_code}: {_format_detail(body, resp)}"
@@ -90,6 +99,26 @@ def request(
             raise ValtError(msg, **_common_kwargs)
 
 
+def parse_response[Model: BaseModel](resp: httpx.Response, model: type[Model]) -> Model:
+    """Decode a successful response and validate it against the endpoint's model."""
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError) as exc:
+        raise ValtResponseError(
+            f"{resp.status_code}: Server returned invalid JSON",
+            status_code=resp.status_code,
+            request_id=resp.headers.get("x-request-id"),
+        ) from exc
+    try:
+        return model.model_validate(body)
+    except ValidationError as exc:
+        raise ValtResponseError(
+            f"{resp.status_code}: Server response does not match {model.__name__}",
+            status_code=resp.status_code,
+            request_id=resp.headers.get("x-request-id"),
+        ) from exc
+
+
 def _format_detail(body: dict[str, Any], resp: httpx.Response) -> str:
     """Turn an error response into one readable line."""
     detail = body.get("detail") if body else None
@@ -98,7 +127,8 @@ def _format_detail(body: dict[str, Any], resp: httpx.Response) -> str:
         parts = []
         for err in detail:
             if isinstance(err, dict):
-                loc = ".".join(str(x) for x in err.get("loc", []) if x != "body")
+                location = err.get("loc")
+                loc = ".".join(str(x) for x in location if x != "body") if isinstance(location, list) else ""
                 parts.append(f"{loc}: {err.get('msg', err)}" if loc else str(err.get("msg", err)))
             else:
                 parts.append(str(err))

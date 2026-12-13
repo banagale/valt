@@ -10,11 +10,11 @@ import httpx
 
 from valt import __version__
 from valt.client.config import load_config
-from valt.client.exceptions import ValtError
+from valt.client.exceptions import ValtConnectionError, ValtError
 from valt.client.models import HealthResponse
 from valt.client.services.search import SearchService
 from valt.client.services.sync import SyncService
-from valt.client.transport import request
+from valt.client.transport import parse_response, request
 
 logger = logging.getLogger(__name__)
 
@@ -52,15 +52,18 @@ class Valt:
         # auth headers, timeout, redirect policy).  The SDK will NOT layer
         # api_key/base_url on top.  Only manages lifecycle of clients it creates.
         self._owns_client = http_client is None
-        self._client = http_client or httpx.Client(
-            base_url=self._base_url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": f"valt-python/{__version__}",
-            },
-            timeout=timeout,
-            follow_redirects=False,
-        )
+        try:
+            self._client = http_client or httpx.Client(
+                base_url=self._base_url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": f"valt-python/{__version__}",
+                },
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        except httpx.InvalidURL as exc:
+            raise ValtConnectionError(f"Invalid Valt server URL: {exc}") from exc
         self.sync = SyncService(self._client)
         self.search = SearchService(self._client)
 
@@ -73,10 +76,13 @@ class Valt:
         """Create client from config file (``~/.config/valt/config.json``)."""
         try:
             config = load_config(config_path)
-        except FileNotFoundError as exc:
+        except OSError as exc:
             raise ValtError(str(exc)) from exc
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeError, RecursionError) as exc:
             raise ValtError(f"Invalid Valt config JSON: {exc}") from exc
+
+        if not isinstance(config, dict):
+            raise ValtError("Invalid Valt config: expected a JSON object")
 
         api_key = config.get("api_key")
         if not isinstance(api_key, str) or not api_key:
@@ -115,7 +121,7 @@ class Valt:
     def health(self) -> HealthResponse:
         """Check server health (no auth required)."""
         resp = request(self._client, "GET", "/api/v1/health")
-        return HealthResponse(**resp.json())
+        return parse_response(resp, HealthResponse)
 
     def check_version(self) -> str | None:
         """Check server version and warn if major version differs.

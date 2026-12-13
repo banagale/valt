@@ -113,7 +113,7 @@ Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run a
 
 ## Fixture and Content Hygiene
 
-Committed tests, fixtures, examples, docs and comments use abstract placeholder data only: `user@example.test`, `example.com`, `valt.example.lan`, producer `example`, source IDs like `pd-1`. Never commit real hostnames, IP addresses, personal paths, account IDs, API keys, issue-tracker IDs from private work, or customer names. Before committing, scan changed text for anything that came from a real deployment and replace it with a placeholder that describes its role.
+Committed tests, fixtures, examples, docs and comments use abstract placeholder data only: `user@example.com`, `example.com`, `valt.example.lan`, producer `example`, source IDs like `pd-1`. Never commit real hostnames, IP addresses, personal paths, account IDs, API keys, issue-tracker IDs from private work, or customer names. Before committing, scan changed text for anything that came from a real deployment and replace it with a placeholder that describes its role.
 
 ## Documentation
 

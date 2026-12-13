@@ -12,6 +12,7 @@ import base64
 import hashlib
 import re
 from collections.abc import AsyncGenerator
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
@@ -148,17 +149,30 @@ async def test_policy_on_push_body_limit_rejection(set_sync_limits) -> None:
     _assert_policy(resp)
 
 
-async def test_policy_on_unhandled_error() -> None:
+@pytest.mark.parametrize("request_id", [None, "example-request"])
+async def test_policy_on_unhandled_error(request_id: str | None) -> None:
     app = create_test_app()
 
-    @app.get("/boom")
+    @app.get("/api/v1/boom")
+    @app.get("/cloud/boom")
     async def boom() -> None:
-        raise RuntimeError("boom")
+        raise RuntimeError("unexpected failure details")
 
+    headers = {"X-Request-ID": request_id} if request_id else {}
     async for ac in _client(_serve(app)):
-        resp = await ac.get("/boom")
-    assert resp.status_code == 500
-    _assert_policy(resp)
+        api = await ac.get("/api/v1/boom", headers=headers)
+        dashboard = await ac.get("/cloud/boom", headers=headers)
+    assert api.json() == {"detail": "Internal Server Error"}
+    assert dashboard.text == "Internal Server Error"
+    for response in (api, dashboard):
+        assert response.status_code == 500
+        ids = response.headers.get_list("X-Request-ID")
+        assert len(ids) == 1
+        if request_id:
+            assert ids == [request_id]
+        else:
+            assert UUID(ids[0]).version == 4
+        _assert_policy(response)
 
 
 async def test_policy_replaces_header_set_by_a_route() -> None:
