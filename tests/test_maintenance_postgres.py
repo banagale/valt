@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from valt.server.database import get_api_key_session_factory, get_db
 from valt.server.middleware.jwt_auth import create_access_token
 from valt.server.models import ApiKey, AuditLog, DeletedTenant, SyncIdempotency, Tenant, User
-from valt.server.services.maintenance import purge_deleted
+from valt.server.services.maintenance import prune_idempotency, purge_deleted
 from valt.server.services.tenant import create_tenant
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -217,3 +217,31 @@ async def test_purge_skips_and_rolls_back_individual_tenants(postgres):
     assert retry.purged == 1
     assert blocked.id not in dict(retry.issues)
     assert (await purge_deleted(sessions, CUTOFF)).purged == 0
+
+
+async def test_prune_idempotency_retention(postgres):
+    sessions, _ = postgres
+    cutoff = NOW - timedelta(days=14)
+    async with sessions.begin() as db:
+        for key, created_at in (
+            ("old", cutoff - timedelta(microseconds=1)),
+            ("boundary", cutoff),
+            ("recent", cutoff + timedelta(microseconds=1)),
+        ):
+            db.add(
+                SyncIdempotency(
+                    tenant_id="tenant-1",
+                    key_id="example",
+                    idempotency_key=key,
+                    request_hash="example",
+                    created_at=created_at,
+                )
+            )
+
+    assert await prune_idempotency(sessions, cutoff, dry_run=True) == 1
+    async with sessions() as db:
+        assert set(await db.scalars(select(SyncIdempotency.idempotency_key))) == {"old", "boundary", "recent"}
+    assert await prune_idempotency(sessions, cutoff) == 1
+    async with sessions() as db:
+        assert set(await db.scalars(select(SyncIdempotency.idempotency_key))) == {"boundary", "recent"}
+    assert await prune_idempotency(sessions, cutoff) == 0

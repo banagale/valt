@@ -50,3 +50,15 @@ def test_unsafe_schema_names_are_refused(name):
 @pytest.mark.parametrize("name", ["tenant_example", "t_" + "a" * 32])
 def test_tenant_schema_names_are_accepted(name):
     assert _purge_schema_name(name) == name
+
+
+def test_prune_accepts_non_default_retention(monkeypatch, capsys):
+    prune = AsyncMock(return_value=2)
+    monkeypatch.setattr(maintenance, "prune_idempotency", prune)
+    before = datetime.now(UTC) - timedelta(days=14)
+
+    assert maintenance.main(["prune-idempotency", "--older-than", "14d", "--dry-run"]) == 0
+    _, cutoff = prune.await_args.args
+    assert before <= cutoff <= datetime.now(UTC) - timedelta(days=14)
+    assert prune.await_args.kwargs == {"dry_run": True}
+    assert "Eligible idempotency records: 2, pruned: 0" in capsys.readouterr().out

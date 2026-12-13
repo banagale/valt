@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.exc import SQLAlchemyError
 
 from valt.server.database import async_session_factory, engine
-from valt.server.services.maintenance import purge_deleted
+from valt.server.services.maintenance import prune_idempotency, purge_deleted
 
 
 def _positive_days(value: str) -> timedelta:
@@ -23,8 +23,16 @@ def _positive_days(value: str) -> timedelta:
     raise argparse.ArgumentTypeError("expected a positive number of days such as 30d")
 
 
-async def _run(cutoff: datetime, *, dry_run: bool) -> int:
+async def _run(command: str, cutoff: datetime, *, dry_run: bool) -> int:
     try:
+        if command == "prune-idempotency":
+            count = await prune_idempotency(async_session_factory, cutoff, dry_run=dry_run)
+            if dry_run:
+                print(f"Eligible idempotency records: {count}, pruned: 0")
+            else:
+                print(f"Pruned idempotency records: {count}")
+            return 0
+
         result = await purge_deleted(async_session_factory, cutoff, dry_run=dry_run)
     except SQLAlchemyError:
         print("Maintenance database error.", file=sys.stderr)
@@ -47,14 +55,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     purge = commands.add_parser("purge-deleted", help="Permanently remove deactivated tenants past the grace period")
-    purge.add_argument("--older-than", type=_positive_days, default="30d", metavar="DAYSd", help="default: 30d")
-    purge.add_argument("--dry-run", action="store_true", help="Report eligible records without changing data")
+    prune = commands.add_parser("prune-idempotency", help="Remove expired sync push idempotency records")
+    for command in (purge, prune):
+        command.add_argument("--older-than", type=_positive_days, default="30d", metavar="DAYSd", help="default: 30d")
+        command.add_argument("--dry-run", action="store_true", help="Report eligible records without changing data")
     args = parser.parse_args(argv)
     try:
         cutoff = datetime.now(UTC) - args.older_than
     except OverflowError:
         parser.error("--older-than is too large")
-    return asyncio.run(_run(cutoff, dry_run=args.dry_run))
+    return asyncio.run(_run(args.command, cutoff, dry_run=args.dry_run))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -110,3 +110,18 @@ async def purge_deleted(
             # The database error can include private schema names or row values.
             result.issues.append((tenant_id, "database error; transaction rolled back"))
     return result
+
+
+async def prune_idempotency(
+    sessions: async_sessionmaker[AsyncSession], cutoff: datetime, *, dry_run: bool = False
+) -> int:
+    """Delete idempotency records strictly older than the cutoff, or count them."""
+    expired = SyncIdempotency.created_at < cutoff
+    async with sessions.begin() as db:
+        if dry_run:
+            result = await db.execute(select(func.count()).select_from(SyncIdempotency).where(expired))
+            return result.scalar_one()
+
+        connection = await db.connection()
+        deleted = await connection.execute(delete(SyncIdempotency).where(expired))
+        return deleted.rowcount
