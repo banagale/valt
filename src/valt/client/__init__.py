@@ -24,7 +24,6 @@ from valt.client.exceptions import (
     ValtValidationError,
 )
 from valt.client.models import (
-    DeviceInfo,
     Entry,
     HealthResponse,
     PullResponse,
@@ -37,7 +36,6 @@ from valt.client.models import (
 
 __all__ = [
     "CursorStore",
-    "DeviceInfo",
     "Entry",
     "FileCursorStore",
     "HealthResponse",

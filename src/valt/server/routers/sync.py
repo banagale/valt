@@ -407,25 +407,9 @@ async def sync_status(
     max_seq_result = await db.execute(text(f"SELECT COALESCE(MAX(change_seq), 0) FROM {schema}.entries"))
     highest_change_seq = max_seq_result.scalar() or 0
 
-    # Devices for this tenant
-    device_result = await db.execute(
-        text("SELECT device_id, name, last_seen_at, created_at FROM devices WHERE tenant_id = :tenant_id"),
-        {"tenant_id": auth.tenant_id},
-    )
-    devices = [
-        {
-            "device_id": row["device_id"],
-            "name": row["name"],
-            "last_seen_at": row["last_seen_at"].isoformat() if row["last_seen_at"] else None,
-            "created_at": row["created_at"].isoformat(),
-        }
-        for row in device_result.mappings().all()
-    ]
-
     return SyncStatusResponse(
         total_entries=total_entries,
         entries_by_producer=entries_by_producer,
         entries_by_kind=entries_by_kind,
         highest_change_seq=highest_change_seq,
-        devices=devices,
     )

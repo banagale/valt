@@ -357,6 +357,59 @@ async def test_get_sync_redirects_when_unauthenticated(
     assert resp.status_code in (302, 401), resp.text
 
 
+@pytest.mark.asyncio
+async def test_sync_page_shows_entry_aggregates_without_devices(
+    app: FastAPI,
+    dashboard_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authenticated sync page renders totals, producers and kinds, and no devices card or table."""
+    import valt.server.routers.dashboard as dashboard_mod
+    from valt.server.middleware.jwt_auth import CurrentUser
+    from valt.server.models import Tenant
+
+    async def signed_in(request, db):
+        return CurrentUser(user_id="user-1", tenant_id="tenant-1", email="user@example.test")
+
+    monkeypatch.setattr(dashboard_mod, "_get_optional_user", signed_in)
+
+    tenant = MagicMock(spec=Tenant)
+    tenant.schema_name = "t_example"
+
+    async def execute(query, *args, **kwargs):
+        sql = str(query)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = tenant
+        if "GROUP BY producer" in sql:
+            result.fetchall.return_value = [("example-producer", 3)]
+        elif "GROUP BY kind" in sql:
+            result.fetchall.return_value = [("example-kind", 3)]
+        elif "MAX(change_seq)" in sql:
+            result.scalar.return_value = 42
+        else:
+            result.scalar.return_value = 3
+        return result
+
+    db = MagicMock()
+    db.execute = execute
+
+    async def _get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _get_db
+    try:
+        resp = await dashboard_client.get("/cloud/sync", follow_redirects=False)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert resp.status_code == 200, resp.text
+    assert "example-producer" in resp.text
+    assert "example-kind" in resp.text
+    assert "42" in resp.text
+    assert "Total entries" in resp.text
+    assert "device" not in resp.text.replace("width=device-width", "").lower()
+
+
 def test_test_app_router_parity_with_production() -> None:
     """create_test_app() must include every router create_app() includes.
 

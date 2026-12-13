@@ -328,19 +328,6 @@ def status(json_output: bool) -> None:
             t.add_row(kind_name, str(count))
         console.print(t)
 
-    if data.devices:
-        t = Table(title="Devices", show_header=True, header_style="bold green")
-        t.add_column("Device ID")
-        t.add_column("Name")
-        t.add_column("Last Seen")
-        for device in data.devices:
-            t.add_row(
-                device.device_id,
-                device.name,
-                str(device.last_seen_at or "never"),
-            )
-        console.print(t)
-
 
 # ---------------------------------------------------------------------------
 # valt search

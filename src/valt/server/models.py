@@ -7,7 +7,6 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
-    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -75,7 +74,6 @@ class Tenant(TimestampMixin, Base):
 
     owner: Mapped[User] = relationship("User", back_populates="tenants", lazy="selectin")
     api_keys: Mapped[list[ApiKey]] = relationship("ApiKey", back_populates="tenant", lazy="selectin")
-    devices: Mapped[list[Device]] = relationship("Device", back_populates="tenant", lazy="selectin")
 
 
 class DeletedTenant(Base):
@@ -122,27 +120,6 @@ class ApiKey(Base):
     tenant: Mapped[Tenant] = relationship("Tenant", back_populates="api_keys", lazy="selectin")
 
 
-class Device(Base):
-    __tablename__ = "devices"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, ForeignKey("tenants.id"), nullable=False)
-    device_id: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-
-    tenant: Mapped[Tenant] = relationship("Tenant", back_populates="devices", lazy="selectin")
-
-
 class SyncIdempotency(Base):
     __tablename__ = "sync_idempotency"
     __table_args__ = (UniqueConstraint("tenant_id", "key_id", "idempotency_key", name="uq_sync_idempotency"),)
@@ -162,26 +139,6 @@ class SyncIdempotency(Base):
         server_default=text("now()"),
         nullable=False,
     )
-
-
-class SyncSession(Base):
-    __tablename__ = "sync_sessions"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, nullable=False)
-    device_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    entries_pushed: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    entries_pulled: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class AuditLog(Base):

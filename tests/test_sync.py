@@ -272,12 +272,58 @@ async def test_status_requires_auth(client: AsyncClient) -> None:
     assert response.status_code == 401
 
 
-@pytest.mark.skip(reason="requires PostgreSQL")
+def _status_execute(statements: list[str]):
+    """Mock db.execute that answers the status queries with fixed aggregates."""
+
+    async def execute(query, *args, **kwargs):
+        sql = str(query)
+        statements.append(sql)
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = "tenant_test"
+        if "GROUP BY producer" in sql:
+            result.mappings.return_value.all.return_value = [{"producer": "example", "cnt": 3}]
+        elif "GROUP BY kind" in sql:
+            result.mappings.return_value.all.return_value = [{"kind": "task", "cnt": 2}, {"kind": "note", "cnt": 1}]
+        elif "MAX(change_seq)" in sql:
+            result.scalar.return_value = 9
+        else:
+            result.scalar.return_value = 3
+        return result
+
+    return execute
+
+
 @pytest.mark.asyncio
-async def test_status_returns_expected_schema() -> None:
-    """GET /api/v1/sync/status returns the expected response schema."""
-    # Requires a running PostgreSQL instance with an initialised tenant schema.
-    pass
+async def test_status_returns_entry_aggregates_only() -> None:
+    """GET /api/v1/sync/status reports totals, per-producer and per-kind counts and the highest change_seq."""
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    statements: list[str] = []
+    session = AsyncMock()
+    session.execute = _status_execute(statements)
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    async def mock_get_db():
+        yield session
+
+    app = create_test_app()
+    app.dependency_overrides[get_api_key_auth] = mock_auth
+    app.dependency_overrides[get_db] = mock_get_db
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        response = await ac.get("/api/v1/sync/status")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "total_entries": 3,
+        "entries_by_producer": {"example": 3},
+        "entries_by_kind": {"task": 2, "note": 1},
+        "highest_change_seq": 9,
+    }
+    assert not any("devices" in s for s in statements)
 
 
 # ---------------------------------------------------------------------------

@@ -102,8 +102,7 @@
 }
 
 .vlt-producer-name,
-.vlt-kind-name,
-.vlt-device-id {
+.vlt-kind-name {
   font-size: 0.82rem;
   color: #495057;
 }

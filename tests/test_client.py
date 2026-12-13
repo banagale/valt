@@ -341,6 +341,30 @@ class TestValtClient:
 # ---------------------------------------------------------------------------
 
 
+class TestSyncStatus:
+    def test_status_parses_entry_aggregates(self) -> None:
+        body = {
+            "total_entries": 3,
+            "entries_by_producer": {"example": 3},
+            "entries_by_kind": {"task": 2, "note": 1},
+            "highest_change_seq": 9,
+        }
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            assert req.url.path == "/api/v1/sync/status"
+            return httpx.Response(200, json=body)
+
+        http = httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler))
+        with Valt(api_key="vlt_test", http_client=http) as client:
+            status = client.sync.status()
+
+        assert status.total_entries == 3
+        assert status.entries_by_producer == {"example": 3}
+        assert status.entries_by_kind == {"task": 2, "note": 1}
+        assert status.highest_change_seq == 9
+        assert status.model_dump() == body
+
+
 class TestModels:
     def test_entry_defaults(self) -> None:
         e = Entry(producer="bloon", kind="task", source_id="pd-1", content="{}")
