@@ -49,24 +49,12 @@ server = [
     "email-validator>=2.3",
 ]
 dev = [
+    "valt[server]",
     "pytest>=9.0",
     "pytest-asyncio>=1.3",
     "pytest-cov>=7.0",
-    "httpx>=0.28",
     "ruff>=0.15",
     "mypy>=1.20",
-    # Server deps needed for server tests
-    "fastapi>=0.135",
-    "uvicorn[standard]>=0.42",
-    "sqlalchemy[asyncio]>=2.0.48",
-    "asyncpg>=0.31",
-    "alembic>=1.18",
-    "pydantic-settings>=2.13",
-    "pyjwt>=2.10",
-    "bcrypt>=5.0",
-    "python-multipart>=0.0.22",
-    "jinja2>=3.1.6",
-    "email-validator>=2.3",
 ]
 
 [project.scripts]
@@ -75,6 +63,27 @@ valt = "valt.cli:cli"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+# Keep the migrations and their configuration available for server installs from source.
+include = [
+    "/src",
+    "/alembic",
+    "/alembic.ini",
+    "/LICENSE.md",
+    "/README.md",
+    "/pyproject.toml",
+]
+exclude = [
+    "/tests",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".claude/",
+    ".codex/",
+    ".pytest_cache/",
+    "__pycache__/",
+    "*.py[cod]",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/valt"]
