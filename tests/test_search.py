@@ -45,6 +45,47 @@ def _build_search_app() -> FastAPI:
     return test_app
 
 
+def _build_recording_search_app(calls: list[tuple[str, dict]]) -> FastAPI:
+    """Return a test app whose mock DB records each statement and its parameters and finds nothing."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from tests.conftest import create_test_app
+    from valt.server.database import get_db
+    from valt.server.middleware.auth import get_api_key_auth
+
+    async def mock_execute(query, params=None, *args, **kwargs):
+        calls.append((str(query), dict(params or {})))
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = "tenant_test"
+        result.scalar.return_value = 0
+        result.mappings.return_value.all.return_value = []
+        return result
+
+    session = AsyncMock()
+    session.execute = mock_execute
+
+    async def mock_auth() -> AuthContext:
+        return AuthContext(tenant_id="tenant-test-123", key_id="testkey123")
+
+    async def mock_get_db():
+        yield session
+
+    app = create_test_app()
+    app.dependency_overrides[get_api_key_auth] = mock_auth
+    app.dependency_overrides[get_db] = mock_get_db
+    return app
+
+
+async def _search_with_recording(query: str) -> tuple[int, dict, dict]:
+    """Search through the recording app; return status, body and the result query parameters."""
+    calls: list[tuple[str, dict]] = []
+    app = _build_recording_search_app(calls)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as ac:
+        response = await ac.get(f"/api/v1/search{query}")
+    result_params = [params for sql, params in calls if "ts_headline" in sql]
+    return response.status_code, response.json(), result_params[0] if result_params else {}
+
+
 @pytest.fixture
 def search_app() -> FastAPI:
     return _build_search_app()
@@ -91,11 +132,12 @@ async def test_search_rejects_empty_query(search_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_accepts_valid_query(search_client: AsyncClient) -> None:
-    """GET /api/v1/search with a non-empty query passes parameter validation."""
-    # May fail at DB level but should not be a 422.
-    response = await search_client.get("/api/v1/search?q=hello")
-    assert response.status_code != 422
+async def test_search_accepts_valid_query() -> None:
+    """GET /api/v1/search with a non-empty query runs the search with that query."""
+    status_code, body, params = await _search_with_recording("?q=hello")
+    assert status_code == 200
+    assert body == {"results": [], "total": 0}
+    assert params["q"] == "hello"
 
 
 @pytest.mark.asyncio
@@ -113,17 +155,21 @@ async def test_search_rejects_limit_zero(search_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_search_accepts_limit_at_max(search_client: AsyncClient) -> None:
-    """GET /api/v1/search with limit=200 passes validation."""
-    response = await search_client.get("/api/v1/search?q=hello&limit=200")
-    assert response.status_code != 422
+async def test_search_accepts_limit_at_max() -> None:
+    """GET /api/v1/search with limit=200 queries for up to 200 results."""
+    status_code, body, params = await _search_with_recording("?q=hello&limit=200")
+    assert status_code == 200
+    assert body == {"results": [], "total": 0}
+    assert params == {"q": "hello", "limit": 200}
 
 
 @pytest.mark.asyncio
-async def test_search_default_limit_is_valid(search_client: AsyncClient) -> None:
-    """GET /api/v1/search without limit uses the default (50) which is valid."""
-    response = await search_client.get("/api/v1/search?q=hello")
-    assert response.status_code != 422
+async def test_search_default_limit_is_valid() -> None:
+    """GET /api/v1/search without limit uses the default of 50."""
+    status_code, body, params = await _search_with_recording("?q=hello")
+    assert status_code == 200
+    assert body == {"results": [], "total": 0}
+    assert params == {"q": "hello", "limit": 50}
 
 
 @pytest.mark.asyncio
