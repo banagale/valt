@@ -19,8 +19,9 @@ The script refuses to touch a database that already has tables. It:
 4. Creates a tenant with the current code (no device_id), downgrades to 003
    and checks that structure (not data) is restored, including device_id on
    that new tenant.
-5. Upgrades to 004 again, then to head, and checks the later revisions
-   (users.token_version), including a downgrade to 004 and back.
+5. Upgrades to 004 again, then checks the later revisions: users.token_version
+   (including a downgrade to 004 and back), and the email lowercasing, which
+   must refuse to run while two accounts differ only by letter case.
 6. Runs ``alembic check``.
 """
 
@@ -58,7 +59,8 @@ def asyncpg_dsn(url: str) -> str:
     return url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
-def alembic(*args: str, expect_failure: bool = False) -> None:
+def alembic(*args: str, expect_failure: str | None = None) -> None:
+    """Run alembic. With expect_failure, require it to fail with that message."""
     print(f"$ alembic {' '.join(args)}", flush=True)
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", *args],
@@ -70,9 +72,9 @@ def alembic(*args: str, expect_failure: bool = False) -> None:
     if expect_failure:
         if proc.returncode == 0:
             sys.exit(f"alembic {' '.join(args)} succeeded but was expected to fail:\n{output}")
-        if "unsafe tenant schema name" not in output:
+        if expect_failure not in output:
             sys.exit(f"alembic {' '.join(args)} failed for an unexpected reason:\n{output}")
-        print("  failed as expected: unsafe tenant schema name", flush=True)
+        print(f"  failed as expected: {expect_failure}", flush=True)
         return
     if proc.returncode != 0:
         sys.exit(f"alembic {' '.join(args)} failed ({proc.returncode}):\n{output}")
@@ -202,8 +204,8 @@ async def create_current_tenant() -> str:
 
 
 async def check_token_version(conn: asyncpg.Connection) -> None:
-    print("== upgrade head: users.token_version", flush=True)
-    alembic("upgrade", "head")
+    print("== upgrade 005_vl123: users.token_version", flush=True)
+    alembic("upgrade", "005_vl123")
     check(await column_exists(conn, "public", "users", "token_version"), "users.token_version added")
     check(
         await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-1'") == 0,
@@ -216,11 +218,34 @@ async def check_token_version(conn: asyncpg.Connection) -> None:
     )
     await conn.execute("DELETE FROM users WHERE id = 'user-2'")
 
-    print("== downgrade 004 and upgrade head", flush=True)
+    print("== downgrade 004 and upgrade 005_vl123", flush=True)
     alembic("downgrade", "004")
     check(not await column_exists(conn, "public", "users", "token_version"), "users.token_version dropped")
-    alembic("upgrade", "head")
+    alembic("upgrade", "005_vl123")
     check(await column_exists(conn, "public", "users", "token_version"), "users.token_version restored")
+
+
+async def emails(conn: asyncpg.Connection) -> dict[str, str]:
+    return {r["id"]: r["email"] for r in await conn.fetch("SELECT id, email FROM users")}
+
+
+async def check_lowercase_emails(conn: asyncpg.Connection) -> None:
+    print("== 006_vl123: case-only email collision refuses the upgrade", flush=True)
+    await conn.execute(
+        "INSERT INTO users (id, email, hashed_password) VALUES "
+        "('user-2', 'Mixed.Case@Example.test', 'x'), ('user-3', 'USER@example.test', 'x')"
+    )
+    before = await emails(conn)
+    alembic("upgrade", "head", expect_failure="differing only by letter case")
+    check(await version(conn) == "005_vl123", "still at 005_vl123")
+    check(await emails(conn) == before, "emails unchanged")
+
+    print("== 006_vl123: lowercase existing emails", flush=True)
+    await conn.execute("DELETE FROM users WHERE id = 'user-3'")
+    alembic("upgrade", "head")
+    after = await emails(conn)
+    check(after["user-2"] == "mixed.case@example.test", "mixed-case email lowercased")
+    check(after["user-1"] == "user@example.test", "lowercase email untouched")
 
 
 async def main() -> None:
@@ -238,7 +263,7 @@ async def main() -> None:
             "INSERT INTO tenants (id, name, slug, schema_name, owner_id) "
             "VALUES ('tenant-bad', 'Bad', 'bad', 'Bad-Name', 'user-1')"
         )
-        alembic("upgrade", "004", expect_failure=True)
+        alembic("upgrade", "004", expect_failure="unsafe tenant schema name")
         check(await version(conn) == "003", "still at 003")
         check(await table_exists(conn, "public.devices"), "devices untouched")
         check(await column_exists(conn, "public", "tenants", "plan"), "tenants.plan untouched")
@@ -288,6 +313,7 @@ async def main() -> None:
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
 
         await check_token_version(conn)
+        await check_lowercase_emails(conn)
     finally:
         await conn.close()
 
