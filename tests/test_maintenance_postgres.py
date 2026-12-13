@@ -101,7 +101,7 @@ async def test_delete_and_purge_lifecycle(postgres, app, client):
 
     app.dependency_overrides[get_db] = get_session
     app.dependency_overrides[get_api_key_session_factory] = lambda: sessions
-    headers = {"Authorization": f"Bearer {create_access_token(user.id, tenant.id)}", "Origin": "http://testserver"}
+    headers = {"Authorization": f"Bearer {create_access_token(user.id, tenant.id, user.token_version)}", "Origin": "http://testserver"}
     api_headers = {"Authorization": f"Bearer vlt_example_{KEY_SECRET}"}
 
     assert (await client.get("/api/v1/sync/status", headers=api_headers)).status_code == 200
