@@ -15,7 +15,7 @@ tests/
 *.key
 *.gpg
 *.sql
-*.sql.gz
+*.sql.*
 *.dump
 backups/
 .backup-passphrase
@@ -23,3 +23,4 @@ backups/
 .codex/
 progress.md
 project-config.yaml
+.coverage
