@@ -192,11 +192,9 @@ uv run ruff check .     # Lint
 uv run mypy src/valt/   # Type check
 ```
 
-To run the server outside Docker, point `DATABASE_URL` at a PostgreSQL you control, then:
+To run the server outside Docker, copy `.env.source.example` to `.env` (not `.env.example`, which holds Compose-only keys the server refuses), set `DATABASE_URL` to a PostgreSQL you control and `API_SECRET_KEY` (`openssl rand -hex 32`), then from the same directory:
 
 ```bash
-export DATABASE_URL=postgresql+asyncpg://valt:PASSWORD@localhost:5432/valt
-export API_SECRET_KEY=$(openssl rand -hex 32)
 uv run alembic upgrade head
 uv run uvicorn valt.server.main:app --reload --port 8443 --no-proxy-headers
 ```

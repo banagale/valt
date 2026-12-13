@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from logging.config import fileConfig
 
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import valt.server.models  # noqa: F401 - registers all models with Base.metadata
 from alembic import context
+from valt.server.config import get_settings
 
 # Import Base and all models so autogenerate can detect them
 from valt.server.database import Base
@@ -24,8 +24,14 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    """Return the database URL, preferring the environment variable."""
-    return os.environ.get("DATABASE_URL", config.get_main_option("sqlalchemy.url", ""))
+    """Return the database URL the server would use.
+
+    It comes from the server's Settings: the DATABASE_URL environment
+    variable, else DATABASE_URL in a .env file in the working directory, else
+    the server default. A .env with a key Settings does not know stops the
+    migration, as it stops the server.
+    """
+    return get_settings().DATABASE_URL
 
 
 def run_migrations_offline() -> None:

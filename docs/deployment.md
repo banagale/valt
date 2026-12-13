@@ -268,9 +268,15 @@ sets; do not add a looser `Content-Security-Policy` there.
 
 `HOST_BIND` and `DB_PASSWORD` are read by `docker-compose.yml`, not by the
 server. Settings are read once at startup; see the note on
-[applying a change](#direct-lan-exposure-plain-http). Outside Compose the
-server also reads a `.env` file in its working directory and refuses to start
-when that file contains a key it does not know.
+[applying a change](#direct-lan-exposure-plain-http).
+
+Outside Compose, the server and `alembic` read the same settings: environment
+variables first, then a `.env` file in the working directory, then the
+defaults above. Both refuse to start when that `.env` contains a key the server
+does not know, so start a source install from `.env.source.example`, not the
+Compose example `.env.example` (its `DB_PASSWORD` and `HOST_BIND` are Compose
+keys). Run `alembic` from the directory that holds the server's `.env`, or it
+migrates the default database instead.
 
 The four sync limits accept positive integers and apply to `POST /api/v1/sync/push`. Valt returns `413` for a raw body over its limit and `422` for decoded validation failures, including U+0000 or an exceeded batch, content, or metadata limit. An optional reverse-proxy body limit also applies. If the proxy limit is smaller, it can reject a request before Valt receives it. See the [push API reference](api-reference.md#post-apiv1syncpush) for validation details and how pushes update an entry's kind.
 
