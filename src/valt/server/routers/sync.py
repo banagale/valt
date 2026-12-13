@@ -5,9 +5,9 @@ import json
 import logging
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from sqlalchemy import select, text
@@ -19,6 +19,7 @@ from valt.server.middleware.auth import AuthContext, get_api_key_auth
 from valt.server.models import SyncIdempotency
 from valt.server.schemas import (
     SyncEntryOut,
+    SyncIdempotencyKey,
     SyncPullResponse,
     SyncPushRequest,
     SyncPushResponse,
@@ -54,19 +55,6 @@ def _advisory_lock_id(tenant_id: str) -> int:
     """Derive a deterministic int64 advisory lock ID from tenant UUID."""
     digest = hashlib.sha256(str(tenant_id).encode()).hexdigest()
     return int(digest[:16], 16) % (2**63)
-
-
-def _same_metadata(incoming: dict[str, object] | None, stored: object) -> bool:
-    """True when pushed metadata equals what is stored (None and {} are the same).
-
-    Stored metadata is JSONB; drivers hand it back decoded, but accept JSON text too.
-    """
-    if isinstance(stored, str):
-        try:
-            stored = json.loads(stored)
-        except json.JSONDecodeError:
-            return False
-    return (incoming or None) == (stored or None)
 
 
 def _content_hash(content: str) -> str:
@@ -140,15 +128,27 @@ async def sync_push(
     body: SyncPushRequest = Depends(_validate_push),
     auth: AuthContext = Depends(get_api_key_auth),
     db: AsyncSession = Depends(get_db),
+    idempotency_header: Annotated[SyncIdempotencyKey | None, Header(alias="Idempotency-Key")] = None,
 ) -> SyncPushResponse:
     """Push a batch of entries to the tenant's data store.
 
     All entries are applied atomically within a single transaction.
     Identical live entries and repeated tombstones are skipped.
     """
-    entries = body.entries
+    if idempotency_header is not None and body.idempotency_key not in (None, idempotency_header):
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("header", "Idempotency-Key"),
+                    "msg": "Idempotency-Key must match idempotency_key in the body",
+                    "type": "value_error",
+                }
+            ]
+        )
+    idempotency_key = idempotency_header if idempotency_header is not None else body.idempotency_key
 
-    if len(entries) == 0:
+    entries = body.entries
+    if not entries and idempotency_key is None:
         return SyncPushResponse(created=0, updated=0, skipped=0, deleted=0)
 
     # --- Detect duplicate identities ---
@@ -175,13 +175,13 @@ async def sync_push(
 
     # --- Idempotency check ---
     req_hash: str | None = None
-    if body.idempotency_key:
+    if idempotency_key is not None:
         req_hash = _request_hash(body)
         existing_idem = await db.execute(
             select(SyncIdempotency).where(
                 SyncIdempotency.tenant_id == auth.tenant_id,
                 SyncIdempotency.key_id == auth.key_id,
-                SyncIdempotency.idempotency_key == body.idempotency_key,
+                SyncIdempotency.idempotency_key == idempotency_key,
             )
         )
         idem_row = existing_idem.scalar_one_or_none()
@@ -208,15 +208,22 @@ async def sync_push(
 
     for entry in entries:
         entry_hash = _content_hash(entry.content)
+        metadata_json = json.dumps(entry.metadata) if entry.metadata else None
 
         # Check if entry already exists
         existing = await db.execute(
             text(
-                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version, kind "
+                "SELECT id, content_hash, is_deleted, version, schema_version, kind, "
+                "COALESCE(NULLIF(metadata, 'null'::jsonb), '{}'::jsonb) = "
+                "COALESCE(CAST(:metadata AS jsonb), '{}'::jsonb) AS metadata_matches "
                 f"FROM {schema}.entries "
                 f"WHERE producer = :producer AND source_id = :source_id"
             ),
-            {"producer": entry.producer, "source_id": entry.source_id},
+            {
+                "producer": entry.producer,
+                "source_id": entry.source_id,
+                "metadata": None if entry.is_deleted else metadata_json,
+            },
         )
         row = existing.mappings().first()
 
@@ -225,14 +232,14 @@ async def sync_push(
             if entry.is_deleted and row["is_deleted"]:
                 # Already deleted, no-op (idempotent tombstone retry)
                 skipped += 1
-            elif entry.is_deleted and not row["is_deleted"]:
-                # Soft-delete: update content_hash so retries are idempotent
+            elif entry.is_deleted:
+                deleted_at = datetime.now(UTC)
                 await db.execute(
                     text(
                         f"UPDATE {schema}.entries SET "
                         f"is_deleted = true, "
                         f"kind = :kind, "
-                        f"content_hash = :content_hash, "
+                        f"version = :version, "
                         f"deleted_at = :deleted_at, "
                         f"change_seq = nextval('{schema}.change_seq'), "
                         f"updated_at = :updated_at "
@@ -240,9 +247,9 @@ async def sync_push(
                     ),
                     {
                         "kind": entry.kind,
-                        "content_hash": entry_hash,
-                        "deleted_at": datetime.now(UTC),
-                        "updated_at": datetime.now(UTC),
+                        "version": row["version"] + 1,
+                        "deleted_at": deleted_at,
+                        "updated_at": deleted_at,
                         "id": row["id"],
                     },
                 )
@@ -251,7 +258,7 @@ async def sync_push(
                 entry_hash == row["content_hash"]
                 and not row["is_deleted"]
                 and entry.kind == row["kind"]
-                and _same_metadata(entry.metadata, row["metadata"])
+                and row["metadata_matches"]
                 and entry.schema_version == row["schema_version"]
             ):
                 # Nothing the client sent differs from what is stored: skip
@@ -277,7 +284,7 @@ async def sync_push(
                     {
                         "kind": entry.kind,
                         "content": entry.content,
-                        "metadata": json.dumps(entry.metadata) if entry.metadata else None,
+                        "metadata": metadata_json,
                         "content_hash": entry_hash,
                         "version": new_version,
                         "schema_version": entry.schema_version,
@@ -292,9 +299,9 @@ async def sync_push(
                 text(
                     f"INSERT INTO {schema}.entries "
                     f"(producer, kind, source_id, content, metadata, content_hash, "
-                    f"schema_version, is_deleted, change_seq) "
+                    f"schema_version, is_deleted, deleted_at, change_seq) "
                     f"VALUES (:producer, :kind, :source_id, :content, :metadata, "
-                    f":content_hash, :schema_version, :is_deleted, "
+                    f":content_hash, :schema_version, :is_deleted, :deleted_at, "
                     f"nextval('{schema}.change_seq'))"
                 ),
                 {
@@ -302,10 +309,11 @@ async def sync_push(
                     "kind": entry.kind,
                     "source_id": entry.source_id,
                     "content": entry.content,
-                    "metadata": json.dumps(entry.metadata) if entry.metadata else None,
+                    "metadata": metadata_json,
                     "content_hash": entry_hash,
                     "schema_version": entry.schema_version,
                     "is_deleted": entry.is_deleted,
+                    "deleted_at": datetime.now(UTC) if entry.is_deleted else None,
                 },
             )
             if entry.is_deleted:
@@ -320,12 +328,12 @@ async def sync_push(
         "skipped": skipped,
         "deleted": deleted,
     }
-    if body.idempotency_key and req_hash:
+    if idempotency_key is not None and req_hash is not None:
         db.add(
             SyncIdempotency(
                 tenant_id=auth.tenant_id,
                 key_id=auth.key_id,
-                idempotency_key=body.idempotency_key,
+                idempotency_key=idempotency_key,
                 request_hash=req_hash,
                 response_json=response_data,
             )

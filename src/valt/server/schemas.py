@@ -71,6 +71,7 @@ def _validate_sync_text(value: str) -> str:
 
 
 SyncText = Annotated[str, AfterValidator(_validate_sync_text)]
+SyncIdempotencyKey = Annotated[SyncText, Field(min_length=1, max_length=255)]
 
 
 class SyncEntryIn(BaseModel):
@@ -100,7 +101,7 @@ class SyncEntryIn(BaseModel):
 
 class SyncPushRequest(BaseModel):
     entries: list[SyncEntryIn]
-    idempotency_key: Annotated[SyncText, Field(max_length=255)] | None = None
+    idempotency_key: SyncIdempotencyKey | None = None
 
 
 class SyncPushResponse(BaseModel):
