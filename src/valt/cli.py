@@ -68,12 +68,17 @@ def _is_plaintext_remote(server_url: str) -> bool:
 
 
 @cli.command()
-@click.option("--server", "server_opt", default=None, help="Your Valt server URL (required; prompted if omitted).")
-@click.option("--key", "key_opt", default=None, help="API key. Prompted for (hidden input) when omitted.")
+@click.option(
+    "--server", "server_opt", envvar="VALT_BASE_URL", show_envvar=True, help="Valt server URL. Prompts if unset."
+)
+@click.option(
+    "--key", "key_opt", envvar="VALT_API_KEY", show_envvar=True, help="API key. Prompts with hidden input if unset."
+)
 def init(server_opt: str | None, key_opt: str | None) -> None:
     """Interactive setup: configure server URL and API key.
 
-    Pass --server and --key (or VALT_API_KEY) to run without prompts.
+    Flags take precedence over environment variables. Setup prompts for
+    any missing value.
     """
     console.print(Panel("[bold]Valt Setup[/bold]", expand=False))
 
@@ -85,7 +90,9 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
         server_url = (server_opt or click.prompt("Server URL (e.g. https://valt.example.com)")).strip().rstrip("/")
         api_key = (key_opt or click.prompt("API key", hide_input=True)).strip()
     except click.Abort:
-        raise click.UsageError("No input to prompt from: pass both --server and --key.") from None
+        raise click.UsageError(
+            "No input to prompt from: pass --server and --key or set VALT_BASE_URL and VALT_API_KEY."
+        ) from None
     if not server_url.startswith(("http://", "https://")):
         raise click.BadParameter(f"{server_url!r} must start with http:// or https://", param_hint="--server")
     if _is_plaintext_remote(server_url):

@@ -166,8 +166,8 @@ Each exception carries `status_code`, `request_id` (from `X-Request-ID`), `error
 
 | Variable | Purpose |
 |----------|---------|
-| `VALT_API_KEY` | API key for `Valt.from_env()`, and selects the environment in `Valt.auto()` |
-| `VALT_BASE_URL` | Server URL; required whenever `VALT_API_KEY` is used |
+| `VALT_API_KEY` | API key for `Valt.from_env()` and `valt init` without `--key`. Selects the environment in `Valt.auto()`. |
+| `VALT_BASE_URL` | Server URL for `Valt.from_env()` and `valt init` without `--server`. |
 | `XDG_CONFIG_HOME` | Base directory for the config file |
 
 The API key is the only credential the SDK uses. Session tokens are for the dashboard and account API and are not part of the SDK. The `vlt_` prefix makes keys easy for secret scanners to recognise.

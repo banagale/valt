@@ -54,9 +54,11 @@ def test_help() -> None:
 
 def test_init_help() -> None:
     runner = make_runner()
-    result = runner.invoke(cli, ["init", "--help"])
+    result = runner.invoke(cli, ["init", "--help"], env={"VALT_API_KEY": "vlt_test_key"})
     assert result.exit_code == 0
-    assert "init" in result.output.lower() or "setup" in result.output.lower()
+    assert "VALT_API_KEY" in result.output
+    assert "VALT_BASE_URL" in result.output
+    assert "vlt_test_key" not in result.output
 
 
 def test_push_help() -> None:
@@ -128,7 +130,12 @@ def test_init_success(tmp_path: Path) -> None:
         mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.return_value = mock_instance
 
-        result = runner.invoke(cli, ["init"], input="https://valt.example.com\nvlt_test_key\n")
+        result = runner.invoke(
+            cli,
+            ["init"],
+            input="https://valt.example.com\nvlt_test_key\n",
+            env={"VALT_BASE_URL": None, "VALT_API_KEY": None},
+        )
 
     assert result.exit_code == 0, result.output
     assert "vlt_test_key" not in result.output
@@ -418,8 +425,15 @@ def test_search_with_results(tmp_path: Path) -> None:
     assert "claude" in result.output
 
 
-def test_init_non_interactive_flags(tmp_path: Path) -> None:
-    """--server and --key skip both prompts and are what gets saved."""
+@pytest.mark.parametrize(
+    "flags",
+    [
+        [],
+        ["--server", "https://valt.example.com/", "--key", "vlt_test_flag_key"],
+    ],
+)
+def test_init_non_interactive(tmp_path: Path, flags: list[str]) -> None:
+    """Use environment defaults without prompts and give flags precedence."""
     mock_health = MagicMock()
     mock_health.version = "0.1.0"
     runner = make_runner()
@@ -433,11 +447,20 @@ def test_init_non_interactive_flags(tmp_path: Path) -> None:
         mock_instance.__enter__ = MagicMock(return_value=mock_instance)
         mock_instance.__exit__ = MagicMock(return_value=False)
         mock_valt_cls.return_value = mock_instance
-        result = runner.invoke(cli, ["init", "--server", "https://valt.example.com/", "--key", "vlt_test_key"])
+        result = runner.invoke(
+            cli,
+            ["init", *flags],
+            env={"VALT_BASE_URL": "https://env.example.com/", "VALT_API_KEY": "vlt_test_env_key"},
+        )
 
     assert result.exit_code == 0, result.output
-    mock_valt_cls.assert_called_once_with(api_key="vlt_test_key", base_url="https://valt.example.com")
-    mock_save.assert_called_once_with({"server_url": "https://valt.example.com", "api_key": "vlt_test_key"})
+    assert "vlt_test_env_key" not in result.output
+    assert "vlt_test_flag_key" not in result.output
+    server_url, api_key = (
+        ("https://valt.example.com", "vlt_test_flag_key") if flags else ("https://env.example.com", "vlt_test_env_key")
+    )
+    mock_valt_cls.assert_called_once_with(api_key=api_key, base_url=server_url)
+    mock_save.assert_called_once_with({"server_url": server_url, "api_key": api_key})
 
 
 def test_short_help_flag() -> None:
@@ -477,7 +500,7 @@ def test_init_rejects_empty_key_and_bad_scheme() -> None:
 
 
 def test_init_without_input_points_at_flags() -> None:
-    result = make_runner().invoke(cli, ["init"], input="")
+    result = make_runner().invoke(cli, ["init"], input="", env={"VALT_BASE_URL": None, "VALT_API_KEY": None})
     assert result.exit_code == 2
     assert "--server and --key" in result.output
 

@@ -48,7 +48,7 @@ See [docs/deployment.md](https://github.com/banagale/valt/blob/main/docs/deploym
 
 ## Usage
 
-`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file. There is no default server: `valt init` needs `--server` (or asks for it), and a config without a server URL fails with a message saying how to set one.
+`valt init` writes the server URL and API key to `~/.config/valt/config.json` (honors `XDG_CONFIG_HOME`, mode 0600). Every other command reads that file. A config without a server URL fails with a message saying how to set one.
 
 All commands accept `-h` / `--help`.
 
@@ -58,7 +58,7 @@ All commands accept `-h` / `--help`.
 valt init [--server URL] [--key KEY]
 ```
 
-Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. Prompts for any value not given as a flag; the key prompt hides input.
+Validates the server (`/api/v1/health`) and the key (`/api/v1/sync/status`), then saves the config. If a flag is omitted, setup reads the corresponding environment variable (`VALT_BASE_URL` for `--server`, `VALT_API_KEY` for `--key`). Setup prompts for any missing value and hides input at the key prompt.
 For HTTP URLs with a non-loopback host, `valt init` warns before sending the API key.
 
 ```bash
