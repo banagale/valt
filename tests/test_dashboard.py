@@ -43,12 +43,12 @@ from valt.server.database import get_db
 def _restore_dashboard_settings_env() -> Generator[None]:
     """Snapshot/restore env vars dashboard tests mutate.
 
-    Several tests set SESSION_COOKIE_SECURE / ENABLE_REGISTRATION via
+    Several tests set SESSION_COOKIE_SECURE / REGISTRATION_ENABLED via
     os.environ and rely on get_settings.cache_clear() to refresh. Without
     restoration this leaks across tests and creates order-dependent
     failures, especially under --random-order or repeat runs.
     """
-    keys = ("ENABLE_REGISTRATION", "SESSION_COOKIE_SECURE")
+    keys = ("REGISTRATION_ENABLED", "SESSION_COOKIE_SECURE")
     previous = {key: os.environ.get(key) for key in keys}
     try:
         yield
@@ -299,7 +299,7 @@ async def test_get_register_renders_when_enabled(
     dashboard_client: AsyncClient,
 ) -> None:
     """GET /cloud/register serves the register form when registration is on."""
-    os.environ["ENABLE_REGISTRATION"] = "true"
+    os.environ["REGISTRATION_ENABLED"] = "true"
     get_settings.cache_clear()
     resp = await dashboard_client.get("/cloud/register")
     assert resp.status_code == 200, resp.text
@@ -307,13 +307,19 @@ async def test_get_register_renders_when_enabled(
 
 
 @pytest.mark.asyncio
-async def test_get_register_redirects_when_disabled(
+async def test_get_register_redirects_when_closed(
+    app: FastAPI,
     dashboard_client: AsyncClient,
+    seeded_user_data: dict,
 ) -> None:
-    """GET /cloud/register redirects to /cloud/login when registration is off."""
-    os.environ["ENABLE_REGISTRATION"] = "false"
+    """GET /cloud/register redirects to /cloud/login once an account exists and the setting is off."""
+    os.environ["REGISTRATION_ENABLED"] = "false"
     get_settings.cache_clear()
-    resp = await dashboard_client.get("/cloud/register", follow_redirects=False)
+    app.dependency_overrides[get_db] = _mock_db_with_user(seeded_user_data)
+    try:
+        resp = await dashboard_client.get("/cloud/register", follow_redirects=False)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
     assert resp.status_code == 302
     assert resp.headers["location"] == "/cloud/login"
 

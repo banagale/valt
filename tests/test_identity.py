@@ -8,6 +8,7 @@ tenant DDL.
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
@@ -18,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.dialects import postgresql
 
 from tests.conftest import create_test_app
+from valt.server.config import get_settings
 from valt.server.database import get_db
 from valt.server.models import Tenant, User
 from valt.server.services import identity, passwords
@@ -33,6 +35,7 @@ class FakeDb:
         self.users: list[User] = []
         self.tenants: list[Tenant] = []
         self.statements: list[str] = []
+        self.commits = 0
 
     def add_user(self, email: str, password: str = PASSWORD, is_active: bool = True) -> User:
         user = User(
@@ -51,7 +54,11 @@ class FakeDb:
         sql = str(compiled)
         self.statements.append(sql)
         result = MagicMock()
-        if "FROM users" in sql and "users.email =" in sql:
+        if "pg_advisory_xact_lock" in sql:
+            assert params == {"lock_id": identity.REGISTRATION_LOCK_ID}
+        elif "FROM users" in sql and "WHERE" not in sql:
+            result.scalar_one_or_none.return_value = self.users[0].id if self.users else None
+        elif "FROM users" in sql and "users.email =" in sql:
             email = compiled.params["email_1"]
             match = next((u for u in self.users if u.email == email), None)
             value = match.id if match is not None and sql.startswith("SELECT users.id \n") else match
@@ -73,7 +80,7 @@ class FakeDb:
         pass
 
     async def commit(self) -> None:
-        pass
+        self.commits += 1
 
     async def refresh(self, obj) -> None:
         pass
@@ -173,7 +180,7 @@ async def test_both_surfaces_reject_the_same_invalid_password(
 async def test_register_rejects_invalid_password_directly(fake_db: FakeDb) -> None:
     """The service enforces the password rules itself, not only the API schema."""
     with pytest.raises(identity.InvalidRegistration, match="at least 8"):
-        await identity.register_user(fake_db, "new@example.com", "short")  # type: ignore[arg-type]
+        await identity.register_user(fake_db, "new@example.com", "short")
 
 
 # ---------------------------------------------------------------------------
@@ -247,7 +254,7 @@ async def test_account_email_change_is_lowercased(fake_db: FakeDb) -> None:
             return result
         return await original_execute(query, params)
 
-    fake_db.execute = execute  # type: ignore[method-assign]
+    fake_db.execute = execute
 
     app = create_test_app()
 
@@ -323,7 +330,7 @@ async def test_dashboard_login_with_malformed_email_still_verifies(app_with_db: 
 
 @pytest.mark.asyncio
 async def test_authenticate_never_matches_dummy_hash(fake_db: FakeDb) -> None:
-    assert await identity.authenticate(fake_db, "unknown@example.com", PASSWORD) is None  # type: ignore[arg-type]
+    assert await identity.authenticate(fake_db, "unknown@example.com", PASSWORD) is None
 
 
 @pytest.mark.asyncio
@@ -338,5 +345,145 @@ async def test_password_verification_runs_off_the_event_loop(fake_db: FakeDb, mo
         return False
 
     monkeypatch.setattr(passwords, "verify_password", record)
-    await identity.authenticate(fake_db, "unknown@example.com", PASSWORD)  # type: ignore[arg-type]
+    await identity.authenticate(fake_db, "unknown@example.com", PASSWORD)
     assert threads and threads[0] != loop_thread
+
+
+# ---------------------------------------------------------------------------
+# First-account registration gate
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def registration_setting():
+    """Set REGISTRATION_ENABLED for one test (conftest restores it afterwards)."""
+
+    def set_to(value: str) -> None:
+        os.environ["REGISTRATION_ENABLED"] = value
+        get_settings.cache_clear()
+
+    return set_to
+
+
+@pytest.mark.asyncio
+async def test_api_first_account_allowed_then_closed(
+    app_with_db: FastAPI, fake_db: FakeDb, registration_setting
+) -> None:
+    registration_setting("false")
+    async with _client(app_with_db) as ac:
+        first = await _api_register(ac, "first@example.com")
+        second = await _api_register(ac, "second@example.com")
+    assert first.status_code == 201, first.text
+    assert second.status_code == 403
+    assert "disabled" in second.json()["detail"].lower()
+    assert [u.email for u in fake_db.users] == ["first@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_first_account_allowed_then_closed(
+    app_with_db: FastAPI, fake_db: FakeDb, registration_setting
+) -> None:
+    registration_setting("false")
+    async with _client(app_with_db) as ac:
+        first = await _dashboard_register(ac, "first@example.com")
+        ac.cookies.clear()
+        second = await _dashboard_register(ac, "second@example.com")
+    assert first.status_code == 302
+    assert first.headers["location"] == "/cloud/settings"
+    assert second.status_code == 302
+    assert second.headers["location"] == "/cloud/login"
+    assert [u.email for u in fake_db.users] == ["first@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_registration_enabled_reopens(app_with_db: FastAPI, fake_db: FakeDb, registration_setting) -> None:
+    registration_setting("true")
+    fake_db.add_user("existing@example.com")
+    async with _client(app_with_db) as ac:
+        api = await _api_register(ac, "second@example.com")
+        dash = await _dashboard_register(ac, "third@example.com")
+    assert api.status_code == 201, api.text
+    assert dash.status_code == 302
+    assert dash.headers["location"] == "/cloud/settings"
+    assert len(fake_db.users) == 3
+
+
+@pytest.mark.asyncio
+async def test_inactive_account_still_closes_registration(fake_db: FakeDb, registration_setting) -> None:
+    registration_setting("false")
+    fake_db.add_user("deactivated@example.com", is_active=False)
+    assert await identity.registration_open(fake_db) is False
+    with pytest.raises(identity.RegistrationClosed):
+        await identity.register_user(fake_db, "new@example.com", PASSWORD)
+
+
+@pytest.mark.asyncio
+async def test_lock_precedes_existence_check_in_one_transaction(fake_db: FakeDb, registration_setting) -> None:
+    """The first-account check runs after the registration lock, inside the creating transaction."""
+    registration_setting("false")
+    await identity.register_user(fake_db, "first@example.com", PASSWORD)
+    assert "pg_advisory_xact_lock" in fake_db.statements[0]
+    assert fake_db.statements[1].startswith("SELECT users.id \nFROM users \n LIMIT")
+    assert fake_db.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_lock_taken_even_when_registration_enabled(fake_db: FakeDb, registration_setting) -> None:
+    """Duplicate-email checks are serialized too."""
+    registration_setting("true")
+    await identity.register_user(fake_db, "first@example.com", PASSWORD)
+    assert "pg_advisory_xact_lock" in fake_db.statements[0]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_registrations_one_wins(fake_db: FakeDb, registration_setting) -> None:
+    """With the lock modelled as a mutex, two concurrent first sign-ups produce one account."""
+    import asyncio
+
+    registration_setting("false")
+    lock = asyncio.Lock()
+    real_execute = fake_db.execute
+
+    async def execute(query, params=None):
+        if "pg_advisory_xact_lock" in str(query):
+            await lock.acquire()
+            return MagicMock()
+        await asyncio.sleep(0)
+        return await real_execute(query, params)
+
+    async def commit() -> None:
+        fake_db.commits += 1
+        lock.release()
+
+    fake_db.execute = execute
+    fake_db.commit = commit
+
+    async def attempt(email: str) -> str:
+        try:
+            await identity.register_user(fake_db, email, PASSWORD)
+        except identity.RegistrationClosed:
+            lock.release()  # the transaction ends on the error path too
+            return "closed"
+        return "created"
+
+    outcomes = await asyncio.gather(attempt("one@example.com"), attempt("two@example.com"))
+    assert sorted(outcomes) == ["closed", "created"]
+    assert len(fake_db.users) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "has_user", "shown"), [("false", False, True), ("false", True, False), ("true", True, True)]
+)
+async def test_login_page_register_link_follows_availability(
+    app_with_db: FastAPI, fake_db: FakeDb, registration_setting, setting: str, has_user: bool, shown: bool
+) -> None:
+    registration_setting(setting)
+    if has_user:
+        fake_db.add_user("existing@example.com")
+    async with _client(app_with_db) as ac:
+        login = await ac.get("/cloud/login")
+        register = await ac.get("/cloud/register", follow_redirects=False)
+    assert login.status_code == 200
+    assert ('href="/cloud/register"' in login.text) is shown
+    assert register.status_code == (200 if shown else 302)

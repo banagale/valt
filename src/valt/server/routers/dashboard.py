@@ -13,7 +13,6 @@ from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from valt.server.config import get_settings
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import (
     COOKIE_NAME,
@@ -67,18 +66,31 @@ def _login_redirect() -> RedirectResponse:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, error: str | None = None) -> HTMLResponse:
-    """Render the login page."""
-    settings = get_settings()
+async def _login_page(
+    request: Request,
+    db: AsyncSession,
+    error: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "cloud/login.html",
         {
             "error": error,
-            "enable_registration": settings.ENABLE_REGISTRATION,
+            "registration_open": await identity.registration_open(db),
         },
+        status_code=status_code,
     )
+
+
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(
+    request: Request,
+    error: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Render the login page."""
+    return await _login_page(request, db, error)
 
 
 @router.post("/login", response_class=HTMLResponse)
@@ -94,41 +106,14 @@ async def login_submit(
 
     if user is None:
         logger.info("Failed dashboard login attempt")
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "Invalid email or password.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=401,
-        )
+        return await _login_page(request, db, "Invalid email or password.", 401)
 
     if not user.is_active:
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "Account is deactivated.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=403,
-        )
+        return await _login_page(request, db, "Account is deactivated.", 403)
 
     tenant = await identity.active_tenant(db, user)
     if tenant is None:
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "No active tenant found for account.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=500,
-        )
+        return await _login_page(request, db, "No active tenant found for account.", 500)
 
     token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)
@@ -143,10 +128,12 @@ async def login_submit(
 
 
 @router.get("/register", response_class=HTMLResponse)
-async def register_page(request: Request) -> HTMLResponse:
-    """Render the registration page."""
-    settings = get_settings()
-    if not settings.ENABLE_REGISTRATION:
+async def register_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Render the registration page, or redirect to login when registration is closed."""
+    if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
     return templates.TemplateResponse(
         request,
@@ -165,8 +152,7 @@ async def register_submit(
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle registration form submission."""
-    settings = get_settings()
-    if not settings.ENABLE_REGISTRATION:
+    if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
 
     def _error(msg: str) -> HTMLResponse:
@@ -182,6 +168,8 @@ async def register_submit(
 
     try:
         user, tenant = await identity.register_user(db, email, password)
+    except identity.RegistrationClosed:
+        return RedirectResponse(url="/cloud/login", status_code=302)
     except identity.EmailAlreadyRegistered:
         return _error("Email is already registered.")
     except identity.InvalidRegistration as exc:

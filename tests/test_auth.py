@@ -61,33 +61,6 @@ async def test_register_rejects_missing_password(client: AsyncClient) -> None:
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
-async def test_register_when_disabled_returns_403(client: AsyncClient) -> None:
-    """POST /api/v1/auth/register returns 403 when registration is disabled."""
-    # Reset the cache so our env override sticks
-    get_settings.cache_clear()
-
-    import os
-
-    original = os.environ.get("ENABLE_REGISTRATION")
-    os.environ["ENABLE_REGISTRATION"] = "false"
-    get_settings.cache_clear()
-
-    try:
-        response = await client.post(
-            "/api/v1/auth/register",
-            json={"email": "user@example.com", "password": "validpassword123"},
-        )
-        assert response.status_code == 403
-        assert "disabled" in response.json()["detail"].lower()
-    finally:
-        if original is None:
-            del os.environ["ENABLE_REGISTRATION"]
-        else:
-            os.environ["ENABLE_REGISTRATION"] = original
-        get_settings.cache_clear()
-
-
 # ---------------------------------------------------------------------------
 # Login endpoint - returns 401 for bad credentials (mocked DB)
 # ---------------------------------------------------------------------------

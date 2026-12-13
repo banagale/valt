@@ -73,17 +73,17 @@ async def register(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Register a new user account and create their tenant."""
-    settings = get_settings()
+    """Register a new user account and create their tenant.
 
-    if not settings.ENABLE_REGISTRATION:
+    Open until the first account exists, then only while REGISTRATION_ENABLED is true.
+    """
+    try:
+        user, tenant = await identity.register_user(db, body.email, body.password)
+    except identity.RegistrationClosed as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is currently disabled",
-        )
-
-    try:
-        user, tenant = await identity.register_user(db, body.email, body.password)
+        ) from exc
     except identity.EmailAlreadyRegistered as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

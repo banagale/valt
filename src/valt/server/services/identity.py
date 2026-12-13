@@ -7,14 +7,16 @@ redirects, form password confirmation and cookies.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from valt.server.config import get_settings
 from valt.server.models import Tenant, User
 from valt.server.schemas import Email
 from valt.server.services.passwords import (
@@ -29,9 +31,17 @@ logger = logging.getLogger(__name__)
 
 _EMAIL = TypeAdapter(Email)
 
+# pg_advisory_xact_lock key that serializes registrations, so two concurrent
+# first sign-ups cannot both see an empty users table.
+REGISTRATION_LOCK_ID = int(hashlib.sha256(b"valt:registration").hexdigest()[:16], 16) % (2**63)
+
 
 class RegistrationError(Exception):
     """Registration refused. The message is safe to show the user."""
+
+
+class RegistrationClosed(RegistrationError):
+    """Registration is closed: an account exists and REGISTRATION_ENABLED is false."""
 
 
 class InvalidRegistration(RegistrationError):
@@ -58,12 +68,30 @@ def _slugify(name: str) -> str:
     return slug or "tenant"
 
 
+async def registration_open(db: AsyncSession) -> bool:
+    """Whether sign-up is available: REGISTRATION_ENABLED, or no account exists yet.
+
+    Any users row counts, inactive or deactivated included. Unlocked, so it
+    only decides what to show; register_user rechecks under the lock.
+    """
+    if get_settings().REGISTRATION_ENABLED:
+        return True
+    result = await db.execute(select(User.id).limit(1))
+    return result.scalar_one_or_none() is None
+
+
 async def register_user(db: AsyncSession, email: str, password: str) -> tuple[User, Tenant]:
     """Create a user and their tenant, and commit.
 
-    Applies the same email and password rules to every caller. Raises a
-    RegistrationError subclass when the request is refused.
+    Takes the registration lock first, then checks that registration is
+    open and the email is free, all in the transaction that creates the
+    account. Applies the same email and password rules to every caller.
+    Raises a RegistrationError subclass when the request is refused.
     """
+    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": REGISTRATION_LOCK_ID})
+    if not await registration_open(db):
+        raise RegistrationClosed("Registration is currently disabled")
+
     try:
         email = canonical_email(email)
     except ValueError as exc:

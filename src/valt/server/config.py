@@ -12,7 +12,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://valt:valt@localhost:5432/valt"
     # No usable default: validate_secret_key() rejects this at startup.
     API_SECRET_KEY: str = ""
-    ENABLE_REGISTRATION: bool = False
+    # Registration is open until the first account exists; true keeps it open.
+    REGISTRATION_ENABLED: bool = False
     ENABLE_DOCS: bool = False
     ALLOWED_ORIGINS: str = "http://localhost:3000"
     LOG_LEVEL: str = "info"
