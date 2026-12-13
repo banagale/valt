@@ -6,10 +6,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.responses import Response
 from starlette.types import ASGIApp
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -18,6 +19,7 @@ from valt.server.config import get_settings, parse_trusted_proxy_ips, validate_s
 from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
+from valt.server.middleware.security_headers import SecurityHeadersMiddleware, docs_csp, inline_script_hashes
 from valt.server.monitoring import init_sentry
 from valt.server.routers import account, auth, dashboard, health, search, sync
 
@@ -87,7 +89,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Register from innermost to outermost so rejection responses get headers.
+    # Register from innermost to outermost. Security headers are added outside
+    # the app by build_asgi_app(), so every rejection response gets them.
     app.add_middleware(PushBodyLimitMiddleware, max_bytes=settings.SYNC_MAX_REQUEST_BYTES)
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
     app.add_middleware(
@@ -100,12 +103,10 @@ def create_app() -> FastAPI:
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(RequestIDMiddleware)
 
-    @app.middleware("http")
-    async def add_security_headers(request: Request, call_next) -> Response:
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
+    # The dashboard is the only browser entry point.
+    @app.get("/", include_in_schema=False)
+    async def root() -> RedirectResponse:
+        return RedirectResponse(url="/cloud/login", status_code=302)
 
     # Include routers
     app.include_router(health.router)
@@ -122,15 +123,55 @@ def create_app() -> FastAPI:
     return app
 
 
+def _docs_pages(app: FastAPI) -> list[str]:
+    """Render the HTML FastAPI serves at /docs and its OAuth2 redirect page.
+
+    Mirrors FastAPI's own docs routes (with no root_path) so the docs policy
+    can allow exactly their inline scripts by hash.
+    """
+    if not (app.docs_url and app.openapi_url):
+        return []
+    pages = [
+        get_swagger_ui_html(
+            openapi_url=app.openapi_url,
+            title=f"{app.title} - Swagger UI",
+            oauth2_redirect_url=app.swagger_ui_oauth2_redirect_url,
+            init_oauth=app.swagger_ui_init_oauth,
+            swagger_ui_parameters=app.swagger_ui_parameters,
+        )
+    ]
+    if app.swagger_ui_oauth2_redirect_url:
+        pages.append(get_swagger_ui_oauth2_redirect_html())
+    return [bytes(page.body).decode() for page in pages]
+
+
 def build_asgi_app(app: FastAPI) -> ASGIApp:
     """Wrap the FastAPI app in the outer layers the server runs behind.
+
+    Order, outermost first: trusted proxy headers (only when
+    TRUSTED_PROXY_IPS is set), the response security policy, then the
+    FastAPI app with its own middleware. The policy sees the scheme the
+    proxy layer settled on, and covers every response the app produces.
 
     Forwarded headers are honoured only from the peers in TRUSTED_PROXY_IPS.
     uvicorn's own proxy handling is turned off (--no-proxy-headers) so this
     is the single forwarding layer.
     """
     trusted = parse_trusted_proxy_ips(get_settings().TRUSTED_PROXY_IPS)
-    asgi: ASGIApp = app
+    docs_paths = [
+        path
+        for path in (
+            app.docs_url,
+            app.swagger_ui_oauth2_redirect_url if app.docs_url else None,
+            app.redoc_url,
+        )
+        if path
+    ]
+    asgi: ASGIApp = SecurityHeadersMiddleware(
+        app,
+        docs_paths=docs_paths,
+        docs_policy=docs_csp(inline_script_hashes(_docs_pages(app))),
+    )
     if trusted:
         # uvicorn types ASGI apps more narrowly than Starlette; the protocol is the same.
         asgi = cast(ASGIApp, ProxyHeadersMiddleware(cast(Any, asgi), trusted_hosts=trusted))

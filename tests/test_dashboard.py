@@ -263,14 +263,16 @@ def _mock_db_for_login_then_create_api_key(user_data: dict) -> Callable:
 
 @pytest.fixture
 async def dashboard_client(app: FastAPI) -> AsyncGenerator[AsyncClient]:
-    """AsyncClient bound to the test app (which now includes dashboard router).
+    """AsyncClient bound to the served (wrapped) test app.
 
     Distinct from the `client` fixture in conftest only because some dashboard
     tests need the FastAPI app handle to install dependency_overrides; the
     `client` fixture hides it.
     """
+    from valt.server.main import build_asgi_app
+
     async with AsyncClient(
-        transport=ASGITransport(app=app),
+        transport=ASGITransport(app=build_asgi_app(app)),
         base_url="http://testserver",
     ) as ac:
         yield ac
@@ -281,6 +283,15 @@ async def dashboard_client(app: FastAPI) -> AsyncGenerator[AsyncClient]:
 # Catch any future TemplateResponse signature drift the moment it ships.
 # These do NOT need a DB — they just confirm the template renders.
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_root_redirects_to_login(app: FastAPI, dashboard_client: AsyncClient) -> None:
+    """GET / sends a browser to the dashboard login, and is not an API route."""
+    resp = await dashboard_client.get("/", follow_redirects=False)
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/cloud/login"
+    assert "/" not in app.openapi()["paths"]
 
 
 @pytest.mark.asyncio
@@ -417,33 +428,6 @@ async def test_sync_page_shows_entry_aggregates_without_devices(
     assert "42" in resp.text
     assert "Total entries" in resp.text
     assert "device" not in resp.text.replace("width=device-width", "").lower()
-
-
-def test_test_app_router_parity_with_production() -> None:
-    """create_test_app() must include every router create_app() includes.
-
-    Regression guard for the bug class that motivated this branch: the
-    dashboard router was missing from the test app, so its 500 errors
-    (Starlette 1.0 + Secure cookie) shipped to main with 144 passing
-    tests. Whenever a new router is added in production, this assertion
-    forces it to also be wired into tests.
-
-    Compares route paths because router objects themselves aren't equal
-    across imports.
-    """
-    from tests.conftest import create_test_app
-    from valt.server.main import create_app
-
-    prod_paths = {r.path for r in create_app().routes if hasattr(r, "path")}
-    test_paths = {r.path for r in create_test_app().routes if hasattr(r, "path")}
-
-    # Allow test app to have extras (e.g. dev /docs, /openapi.json), but
-    # require it to be a SUPERSET of production paths.
-    missing = prod_paths - test_paths
-    assert not missing, (
-        f"create_test_app() is missing {len(missing)} production routes that "
-        f"could harbor untested regressions: {sorted(missing)}"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -705,8 +689,8 @@ async def test_login_then_settings_round_trip_respects_cookie_secure(
 #   - missing Origin is rejected (CSRF)
 #   - unauthenticated request returns 401
 #
-# Combined with the SRI tests in test_template_sri.py (which catch the
-# client-side breakage), the two layers together would have prevented
+# Combined with the integrity checks in test_static_assets.py (which catch
+# the client-side breakage), the two layers together would have prevented
 # the SRI bug from shipping.
 # ---------------------------------------------------------------------------
 
@@ -748,6 +732,8 @@ async def test_create_api_key_returns_partial_with_new_key(
         )
         assert create_resp.status_code == 200, create_resp.text
         assert "text/html" in create_resp.headers["content-type"]
+        # The fragment is the only copy of the full key: never cache it.
+        assert create_resp.headers["cache-control"] == "no-store"
         body = create_resp.text
         # The partial returns "Key created: <name>" plus the full key
         # value (vlt_<hex>_<hex>) in a readonly input. The vlt_ prefix

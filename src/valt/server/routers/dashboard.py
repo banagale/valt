@@ -279,6 +279,8 @@ async def create_api_key(
             "api_keys": api_keys,
             "new_key": {"full_key": full_key, "name": api_key.name},
         },
+        # The fragment carries the only copy of the full key.
+        headers={"Cache-Control": "no-store"},
     )
 
 

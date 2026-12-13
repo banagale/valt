@@ -164,6 +164,7 @@ async def login(
 @router.post("/api-keys", status_code=status.HTTP_201_CREATED, response_model=ApiKeyCreated)
 async def create_api_key(
     body: ApiKeyCreate,
+    response: Response,
     current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreated:
@@ -190,6 +191,8 @@ async def create_api_key(
         current_user.user_id,
     )
 
+    # The response carries the only copy of the full key.
+    response.headers["Cache-Control"] = "no-store"
     return ApiKeyCreated(
         id=UUID(api_key.id),
         key_id=api_key.key_id,
