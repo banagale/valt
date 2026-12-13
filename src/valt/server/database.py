@@ -26,6 +26,11 @@ class Base(DeclarativeBase):
     """Base class for all SQLAlchemy models."""
 
 
+async def get_api_key_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Provide the factory for the API key auth transaction."""
+    return async_session_factory
+
+
 async def get_db() -> AsyncGenerator[AsyncSession]:
     """FastAPI dependency that yields an async database session."""
     async with async_session_factory() as session:
