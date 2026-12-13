@@ -10,32 +10,42 @@ permissions:
   contents: read
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
+          version: "0.11.0"
           python-version: "3.13"
-
-      - name: Check the tag matches the package version
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml" >&2
-            exit 1
-          fi
 
       - name: Build wheel and sdist
         run: uv build
 
       - name: Smoke-test the built wheel
         run: |
-          python -m venv /tmp/wheel-env
-          /tmp/wheel-env/bin/pip install dist/*.whl
-          /tmp/wheel-env/bin/valt --version
+          wheel_env="$RUNNER_TEMP/wheel-env"
+          uv venv "$wheel_env"
+          uv pip install --python "$wheel_env/bin/python" dist/*.whl
+          project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          installed_version=$("$wheel_env/bin/python" -c 'from importlib.metadata import version; print(version("valt"))')
+          cli_version=$("$wheel_env/bin/valt" --version)
+          if [[ "$GITHUB_REF_NAME" != "v$project_version" ||
+                "$installed_version" != "$project_version" ||
+                "$cli_version" != "valt, version $project_version" ]]; then
+            echo "Version mismatch: tag=$GITHUB_REF_NAME project=$project_version installed=$installed_version CLI=$cli_version" >&2
+            exit 1
+          fi
+
+      - name: Check wheel and sdist metadata
+        run: uvx twine check dist/*.whl dist/*.tar.gz
 
       - uses: actions/upload-artifact@v4
         with:
@@ -43,7 +53,7 @@ jobs:
           path: dist/
 
   publish:
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-latest
     environment:
       name: pypi
