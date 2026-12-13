@@ -46,7 +46,7 @@ A convenience helper (`valt.cursor.FileCursorStore`) is provided for simple case
 
 ### 3.1 Package layout and distribution
 
-**The SDK is a separate distribution from the server.** Consumers install `valt` (the slim SDK) and do not pull in FastAPI, SQLAlchemy, Alembic, Stripe, or any server dependencies. The server is distributed as `valt-server` (or installed via `valt[server]`).
+**The SDK is a separate distribution from the server.** Consumers install `valt` (the slim SDK) and do not pull in FastAPI, SQLAlchemy, Alembic, or any other server dependencies. The server is distributed as `valt-server` (or installed via `valt[server]`).
 
 Monorepo, two distributions:
 
@@ -177,18 +177,11 @@ class PullResponse(BaseModel):
     next_cursor: int
     has_more: bool
 
-class DeviceInfo(BaseModel):
-    device_id: str
-    name: str
-    last_seen_at: datetime | None = None
-    created_at: datetime
-
 class SyncStatus(BaseModel):
     total_entries: int
     entries_by_producer: dict[str, int]
     entries_by_kind: dict[str, int]
     highest_change_seq: int
-    devices: list[DeviceInfo]
 
 class SearchHit(BaseModel):
     id: UUID
@@ -225,7 +218,7 @@ class ValtError(Exception):
     ):
         self.status_code = status_code
         self.request_id = request_id
-        self.error_code = error_code   # machine-readable: "plan_limit_exceeded", "cursor_expired", etc.
+        self.error_code = error_code   # machine-readable: "stale_cursor", "cursor_expired", etc.
         self.body = body               # full parsed response body for programmatic recovery
         super().__init__(message)
 
@@ -253,14 +246,6 @@ class ValtStaleCursorError(ValtError):
     """Cursor is too old; tombstone window has passed. Client must full-resync (cursor=0).
     Raised when the server indicates the cursor has expired."""
 
-class ValtPlanLimitError(ValtError):
-    """402: Plan limit exceeded."""
-    def __init__(self, message: str, limit: str, current: int, max_allowed: int, **kwargs):
-        self.limit = limit
-        self.current = current
-        self.max_allowed = max_allowed
-        super().__init__(message, **kwargs)
-
 class ValtRateLimitError(ValtError):
     """429: Rate limit exceeded."""
     retryable = True
@@ -287,7 +272,7 @@ The `error_code` and `body` fields on the base class enable programmatic recover
 import httpx
 from valt.client.exceptions import (
     ValtError, ValtAuthError, ValtForbiddenError, ValtNotFoundError,
-    ValtConflictError, ValtPlanLimitError, ValtRateLimitError, ValtServerError,
+    ValtConflictError, ValtRateLimitError, ValtServerError,
     ValtConnectionError,
 )
 from valt.client.models import HealthResponse
@@ -512,11 +497,6 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> httpx.Res
     match resp.status_code:
         case 401:
             raise ValtAuthError(msg, **common)
-        case 402:
-            raise ValtPlanLimitError(
-                msg, limit=body.get("limit", ""), current=body.get("current", 0),
-                max_allowed=body.get("max", 0), **common,
-            )
         case 403:
             raise ValtForbiddenError(msg, **common)
         case 404:
@@ -713,7 +693,7 @@ Config file format:
 }
 ```
 
-No separate auth file for v1. The API key is the only credential. When OAuth device flow is added later, a `~/.config/valt/tokens.json` with refresh tokens will be split out.
+No separate auth file for v1. The API key is the only credential. When browser-based OAuth login is added later, a `~/.config/valt/tokens.json` with refresh tokens will be split out.
 
 ### Environment variable overrides
 
@@ -729,7 +709,7 @@ No separate auth file for v1. The API key is the only credential. When OAuth dev
 ### Auth growth path
 
 1. **v1 (now):** API key paste in `valt init`. Config file storage.
-2. **v2:** OAuth Device Flow for `valt login`. Browser-based auth, receives JWT. API keys still supported for automation/CI.
+2. **v2:** Browser-based OAuth login (RFC 8628) for `valt login`. Receives JWT. API keys still supported for automation/CI.
 3. **v3:** Scoped API keys (read-only, write-only, admin) for fine-grained access control.
 
 ---
@@ -771,9 +751,9 @@ The push response returns counts (`created`, `updated`, `skipped`, `deleted`) bu
 
 **Bootstrap paths (important for initial sync):**
 
-1. **Known-empty remote (first device, fresh account):** Push all local data, then call `status()` to get the high-water mark. Use that as the pull cursor going forward. Safe because there are no pre-existing remote entries to miss.
+1. **Known-empty remote (first machine, fresh account):** Push all local data, then call `status()` to get the high-water mark. Use that as the pull cursor going forward. Safe because there are no pre-existing remote entries to miss.
 
-2. **Existing or unknown remote (second device, or unsure):** Pull from cursor=0 first. Rebuild/merge local state from remote entries. Then push any local-only changes. This avoids skipping pre-existing remote entries by seeding the cursor to a high-water mark that predates them.
+2. **Existing or unknown remote (second machine, or unsure):** Pull from cursor=0 first. Rebuild/merge local state from remote entries. Then push any local-only changes. This avoids skipping pre-existing remote entries by seeding the cursor to a high-water mark that predates them.
 
 **Note:** The bloon migration doc says "bloon stores the returned change_seq after initial push." This needs correction per the bootstrap paths above.
 
@@ -848,7 +828,7 @@ SDK-vs-server integration tests run against the real FastAPI app via explicit AS
 - Push/pull round-trip: push entries, pull them back, verify field-level equality
 - Search round-trip: push, search, verify headline and metadata
 - Status after push: verify counts match
-- Error paths: invalid API key, plan limit exceeded, stale cursor
+- Error paths: invalid API key, stale cursor, unmapped status (generic `ValtError`)
 - `iter_pull()` pagination: push >1 batch worth of entries, verify all pages returned
 - Idempotency: push same batch twice, verify skipped counts
 
@@ -861,7 +841,7 @@ These tests use the existing test fixtures (`conftest.py`) and do not require ex
 
 ---
 
-## 10. Implementation Plan
+## 10. Implementation Steps
 
 1. Create `src/valt/client/` package with `__init__.py`, `core.py`, `models.py`, `exceptions.py`, `config.py`, `cursor.py`
 2. Implement `SyncService` and `SearchService` with `_request` error mapping
@@ -881,6 +861,6 @@ No new dependencies. The SDK uses `httpx` and `pydantic`, both already in `pypro
 - **Async client:** Deferred. Add `AsyncValt` when a consumer needs it. Models and exceptions are already transport-agnostic.
 - **Durable retry queue:** bloon implements its own push queue in SQLite. The SDK is online-only. Optional in-process transient retries (429, 5xx, connection failures with exponential backoff) are a near-term addition via a `retries=3` constructor parameter.
 - **Webhook/event subscriptions:** Not in scope for sync SDK.
-- **Admin/billing SDK methods:** Not needed by tool consumers. Dashboard-only.
+- **Admin SDK methods:** Not needed by tool consumers. Dashboard-only.
 - **Code generation:** Not justified for 5 endpoints and a solo maintainer.
 - **OpenAPI spec:** Not worth maintaining for 5 endpoints. If a second SDK appears, promote to first-class artifact and use it as the source of truth for types and contract tests.

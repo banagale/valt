@@ -153,10 +153,6 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 | `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
 | `DATABASE_URL` | No | built from `DB_PASSWORD` by compose | Set it yourself only when running outside Docker Compose |
 | `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session duration |
-| `STRIPE_SECRET_KEY` | No | | Stripe secret key |
-| `STRIPE_WEBHOOK_SECRET` | No | | Stripe webhook signing secret |
-| `STRIPE_PRO_PRICE_ID` | No | | Stripe price for the Pro plan (from `scripts/stripe_setup.py`) |
-| `SELF_HOSTED` | No | `true` | Bypasses plan limits |
 | `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry (needs `sentry-sdk` installed; see Monitoring) |
 | `SENTRY_DSN` | No | | Sentry DSN |
 
@@ -216,6 +212,14 @@ curl https://valt.yourdomain.com/api/v1/health
 ```
 
 Take a backup first; to roll back, check out the previous release and repeat.
+Some migrations drop retired tables and columns. Their downgrade restores the
+structure but not the data, so the backup is the only way to get that data back.
+
+**Source installs.** The server rejects unknown settings, and it reads `.env`
+from the working directory. When upgrading an install that runs from a source
+checkout, remove from `.env` any key not listed in `.env.example`, or the server
+refuses to start. Docker Compose passes only the variables listed in
+`docker-compose.yml`, so compose deployments are unaffected.
 
 ---
 
@@ -254,7 +258,6 @@ Alerts to set up:
 - Health check failing
 - Disk usage above 80%
 - High rate of 401/403 errors (potential brute force)
-- Payment failures (from Stripe dashboard or logs)
 
 ---
 
@@ -283,7 +286,7 @@ The Docker Compose file reads these settings from `.env`:
 
 | Setting | Default | When to override |
 |---|---|---|
-| `HOST_BIND` | `127.0.0.1` (loopback only) | Set to `0.0.0.0` so other devices on the LAN/Tailscale can reach the API. |
+| `HOST_BIND` | `127.0.0.1` (loopback only) | Set to `0.0.0.0` so other machines on the LAN/Tailscale can reach the API. |
 | `SESSION_COOKIE_SECURE` | `true` (HTTPS-only cookie) | Set to `false` if you're serving the dashboard over plain HTTP. Browsers DROP cookies marked `Secure` on HTTP, which makes dashboard logins silently fail to establish a session — login looks like it works (302), but `/cloud/settings` immediately bounces back to `/cloud/login`. |
 | `ALLOWED_ORIGINS` | empty | List the HTTPS Tailscale origin (see below). |
 
@@ -400,8 +403,8 @@ For HTTP URLs with a non-loopback host, `valt init` warns before sending the API
 
 `valt.example.lan` remains HTTP-only for v1.
 
-**Trust assumption.** Every device on the LAN segment is trusted. Over plain
-HTTP, any device that can observe or alter LAN traffic can read API keys
+**Trust assumption.** Every machine on the LAN segment is trusted. Over plain
+HTTP, any machine that can observe or alter LAN traffic can read API keys
 (sent as bearer tokens on every request), dashboard session cookies and synced
 content, and can modify responses. Tailscale traffic is encrypted end to end
 and does not depend on this assumption.
@@ -413,8 +416,8 @@ a reverse proxy (for example Caddy) with an internal CA, or using a real domain
 name with DNS-01 validation and LAN-only DNS records. Each adds a certificate
 lifecycle to own.
 
-**Revisit trigger.** Revisit as soon as the LAN carries devices you would not
-hand an API key to: IoT devices, guest devices, other people's machines, or a
+**Revisit trigger.** Revisit as soon as the LAN carries machines you would not
+hand an API key to: IoT gadgets, guest laptops, other people's computers, or a
 second network the server is attached to. Until then, prefer the HTTPS
 Tailscale URL for any client that can use it.
 
@@ -483,31 +486,6 @@ launchctl list | grep com.example.colima
 
 Validate end to end by rebooting and confirming `curl http://valt.example.lan:8443/api/v1/health`
 returns `{"status":"ok"}` without manual intervention.
-
----
-
-## Stripe Billing Setup (Hosted Only)
-
-If you want to enable billing on your hosted instance:
-
-1. Create a Stripe account at stripe.com
-2. Run the setup script to create products and prices:
-
-```bash
-uv run python scripts/stripe_setup.py
-```
-
-3. Add the Stripe keys to `.env`:
-
-```bash
-STRIPE_SECRET_KEY=sk_live_...
-STRIPE_WEBHOOK_SECRET=whsec_...
-SELF_HOSTED=false
-```
-
-4. Configure the webhook endpoint in the Stripe dashboard:
-   - URL: `https://yourdomain.com/api/v1/billing/webhook`
-   - Events: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`
 
 ---
 

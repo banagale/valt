@@ -242,19 +242,8 @@ Push a batch of entries. The entire batch is applied atomically.
 - `200` OK
 - `400` Validation error (batch too large, missing fields, duplicate source_id in batch)
 - `401` Invalid API key
-- `402` Plan limit exceeded
 - `409` `idempotency_key` reused with a different request body
 - `422` Malformed body (wrong types, over-length fields)
-
-**402 example**
-```json
-{
-  "error": "plan_limit_exceeded",
-  "limit": "entries",
-  "current": 1000,
-  "max": 1000
-}
-```
 
 ---
 
@@ -302,7 +291,7 @@ GET /api/v1/sync/pull?cursor=0&producers=bloon&kinds=task&limit=100
 
 Store `next_cursor` locally and use it on the next pull. If `has_more` is `true`, pull again immediately with the returned cursor. If no entries are returned, `next_cursor` equals the cursor you sent.
 
-Tombstones (`is_deleted: true`) are included so your client can observe deletes. The server does not purge tombstones yet (the plan's `tombstone_retention_days` is not enforced), so a client that has been offline for a long time can still resume from its saved cursor.
+Tombstones (`is_deleted: true`) are included so your client can observe deletes. The server does not purge tombstones, so a client that has been offline for a long time can still resume from its saved cursor.
 
 ---
 
@@ -321,15 +310,7 @@ Get aggregate sync statistics for your account.
     "task": 120,
     "config": 30
   },
-  "highest_change_seq": 203,
-  "devices": [
-    {
-      "device_id": "mac-mini-home",
-      "name": "home server",
-      "last_seen_at": "2026-04-02T09:00:00Z",
-      "created_at": "2026-03-01T10:00:00Z"
-    }
-  ]
+  "highest_change_seq": 203
 }
 ```
 
@@ -400,8 +381,7 @@ Get your account profile and tenant info.
   "created_at": "2026-03-01T10:00:00Z",
   "tenant": {
     "name": "user",
-    "slug": "user-abc12345",
-    "plan": "free"
+    "slug": "user-abc12345"
   }
 }
 ```
@@ -447,7 +427,7 @@ Request account deletion. The server records the request with a purge date 30 da
 
 ### GET /api/v1/account/export
 
-Account data export. Returns your account info and tenant metadata only; it does not include entries (use `GET /api/v1/sync/pull` with `cursor=0` for those), API keys or devices.
+Account data export. Returns your account info and tenant metadata only; it does not include entries (use `GET /api/v1/sync/pull` with `cursor=0` for those) or API keys.
 
 **Response 200**
 ```json
@@ -460,95 +440,10 @@ Account data export. Returns your account info and tenant metadata only; it does
     "created_at": "2026-03-01T10:00:00Z",
     "tenant": {
       "name": "user",
-      "slug": "user-abc12345",
-      "plan": "free"
+      "slug": "user-abc12345"
     }
   },
   "exported_at": "2026-04-02T12:00:00Z"
-}
-```
-
----
-
-## Billing
-
-All billing endpoints require JWT auth. Billing works only when the operator configures Stripe (`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRO_PRICE_ID`); otherwise these endpoints return `503`.
-
-### POST /api/v1/billing/checkout
-
-Create a Stripe Checkout session to upgrade to Pro.
-
-**Response 200**
-```json
-{
-  "checkout_url": "https://checkout.stripe.com/pay/cs_..."
-}
-```
-
-Redirect your user to `checkout_url` to complete payment.
-
-**Status codes**
-- `200` OK
-- `400` Already on Pro plan
-- `503` Billing not configured
-
----
-
-### POST /api/v1/billing/portal
-
-Create a Stripe Customer Portal session to manage your subscription, view invoices, or cancel.
-
-**Response 200**
-```json
-{
-  "portal_url": "https://billing.stripe.com/p/..."
-}
-```
-
-**Status codes**
-- `200` OK
-- `400` No billing account (must subscribe first)
-- `503` Billing not configured
-
----
-
-### GET /api/v1/billing/subscription
-
-Get your current plan, limits, and usage.
-
-**Response 200**
-```json
-{
-  "plan": "free",
-  "plan_name": "Free",
-  "limits": {
-    "max_entries": 1000,
-    "max_producers": 2,
-    "max_api_keys": 1,
-    "max_storage_bytes": 52428800,
-    "tombstone_retention_days": 7
-  },
-  "usage": {
-    "entries": 150,
-    "storage_bytes": 204800
-  },
-  "stripe_customer_id": null,
-  "has_billing": true
-}
-```
-
----
-
-### POST /api/v1/billing/webhook
-
-Stripe webhook endpoint. Handles `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, and `invoice.payment_failed` events. Stripe signature is verified automatically. No manual authentication required.
-
-Configure in your Stripe dashboard to point to `https://your-domain.com/api/v1/billing/webhook`.
-
-**Response 200**
-```json
-{
-  "status": "ok"
 }
 ```
 

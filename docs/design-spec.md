@@ -13,7 +13,7 @@ Valt is a self-hostable cloud sync platform for CLI tools. Any developer who bui
 
 Its first client is the bloon task management CLI. But the platform is generic. The API does not know or care what kind of data is being synced.
 
-**Deployment model:** self-hosted with Docker Compose. Optional Stripe billing and plan limits exist in the code for operators who want to run a paid instance; `SELF_HOSTED=true` bypasses plan limits.
+**Deployment model:** self-hosted with Docker Compose. Nothing is metered or billed: there are no quotas or usage counters.
 
 ---
 
@@ -23,7 +23,6 @@ Its first client is the bloon task management CLI. But the platform is generic. 
 - Python 3.13+, FastAPI, SQLAlchemy async, PostgreSQL 18
 - Alembic for migrations
 - Jinja2 + htmx + Bootstrap 5 for dashboard
-- Stripe for billing
 - Docker Compose for deployment
 - uv for package management
 
@@ -44,7 +43,6 @@ entries
   content_hash    VARCHAR(64) NOT NULL    -- SHA-256 for dedup
   content         TEXT NOT NULL            -- the data (JSON). TEXT only for v1.
   metadata        JSONB                    -- tool-specific fields (indexed, filterable)
-  device_id       VARCHAR(255)             -- which device pushed this
   version         INTEGER DEFAULT 1        -- entry version (incremented on update)
   is_deleted      BOOLEAN DEFAULT FALSE
   created_at      TIMESTAMPTZ
@@ -66,7 +64,7 @@ entries
 - `change_seq` is a server-assigned monotonic BIGINT. **Write serialization per tenant** (via PostgreSQL advisory lock) ensures sequence values are assigned in commit order. See "Write Serialization" below.
 - `schema_version` lets clients declare their content format version, enabling forward-compatible content evolution without server-side migrations.
 - `content` is TEXT (JSON-serializable data only for v1). Binary payloads would need base64 encoding. Revisit if file sync is needed.
-- Tombstones (`is_deleted=true`) remain visible in the change feed for the tenant's plan retention period (7 days free, 90 days pro) so all active clients can observe deletes before they are hard-purged.
+- Tombstones (`is_deleted=true`) remain visible in the change feed so all active clients can observe deletes. A retention window after which they are hard-purged is designed but not implemented.
 
 ### Write Serialization
 
@@ -90,17 +88,13 @@ async with db.begin():
 Extracted from Contextify Cloud with Valt-specific branding:
 
 - **users** - email, hashed_password, is_active, is_verified
-- **tenants** - name, slug, schema_name, owner_id, plan, is_active, entry_count, storage_bytes
+- **tenants** - name, slug, schema_name, owner_id, is_active
 - **deleted_tenants** - tombstone for GDPR purge tracking
 - **api_keys** - key_id, key_hash (bcrypt), tenant_id, name, last_used_at
-- **devices** - device_id, tenant_id, name, last_seen_at
-- **usage_events** - tenant_id, event_type, count (for metering)
-- **processed_events** - dedup for usage event processing
 - **sync_idempotency** - (tenant_id, key_id, idempotency_key) for push dedup
-- **sync_sessions** - tracking push/pull sessions per device
 - **audit_log** - tenant_id, user_id, action, details
 
-**Deferred to v2:** invitations, device_authorizations (RFC 8628), team members/roles
+**Deferred to v2:** invitations, CLI login authorizations (RFC 8628), team members/roles
 
 ---
 
@@ -135,8 +129,7 @@ GET  /api/v1/sync/pull?cursor=<change_seq>&producers=<csv>&kinds=<csv>&limit=100
   - Clients must store and advance cursor locally after successful processing
 
 GET  /api/v1/sync/status
-  - Entry counts by producer and kind
-  - Last sync time per device
+  - Total entries and entry counts by producer and kind
   - Highest change_seq (for "am I up to date?" checks)
 ```
 
@@ -175,14 +168,6 @@ DELETE /api/v1/account        - request account deletion (starts purge lifecycle
 GET    /api/v1/account/export - GDPR data export (ZIP of all tenant data)
 ```
 
-### Billing (JWT auth)
-```
-POST   /api/v1/billing/checkout     - create Stripe checkout session
-POST   /api/v1/billing/portal       - create Stripe customer portal session
-GET    /api/v1/billing/subscription  - current plan info
-POST   /api/v1/billing/webhook      - Stripe webhook handler (signature verified)
-```
-
 ### Health
 ```
 GET    /api/v1/health         - {"status": "ok", "version": "0.1.0"}
@@ -190,8 +175,7 @@ GET    /api/v1/health         - {"status": "ok", "version": "0.1.0"}
 
 ### Deferred to v2
 ```
-POST /api/v1/auth/device      - RFC 8628 device auth (CLI login without manual key copy)
-GET  /api/v1/auth/device/{code}
+RFC 8628 CLI login without manual key copy (endpoints not designed yet)
 GET  /api/v1/team/members     - Team management
 POST /api/v1/team/members
 GET  /api/v1/admin/stats      - Admin dashboard API
@@ -208,10 +192,9 @@ Server-rendered Jinja2 + htmx + Bootstrap 5. Minimal for v1: just enough for acc
 **v1 pages:**
 - Login / Register
 - Settings: API key management (create, list, revoke), account info
-- Billing: current plan, upgrade via Stripe checkout, invoices via Stripe portal
-- Sync status: entry counts by producer/kind, last sync per device, highest change_seq
+- Sync status: total entries, entry counts by producer/kind, highest change_seq
 
-**Deferred to v2:** Team management, admin pages, audit log viewer, entry browser, search UI, device authorization page.
+**Deferred to v2:** Team management, admin pages, audit log viewer, entry browser, search UI, CLI login authorization page.
 
 ---
 
@@ -233,48 +216,7 @@ The CLI is the reference client. Tool integrations (like bloon) use it as a libr
 
 ---
 
-## 6. Billing / Plans
-
-### v1 Plan tiers (single-user only, no team tier)
-| Feature | Free | Pro ($9/mo) |
-|---------|------|-------------|
-| Entries | 1,000 | 500,000 |
-| Producers | 2 | 10 |
-| API keys | 1 | 5 |
-| Storage | 50 MB | 5 GB |
-| Search | Yes | Yes |
-| Tombstone retention | 7 days | 90 days |
-| Support | Community | Email |
-
-No "unlimited" anything. All limits are bounded and enforceable. Limits can be raised later; lowering them is painful.
-
-The Team tier ($29/mo, multi-user, invitations, roles) is deferred to v2.
-
-### Stripe integration
-- Product and price creation via `scripts/stripe_setup.py`
-- Checkout session for upgrades
-- Customer portal for invoices/cancellation
-- Webhook handler for subscription lifecycle (checkout.session.completed, customer.subscription.updated/deleted, invoice.payment_failed)
-- Webhook signature verification via `stripe.Webhook.construct_event()`
-- Plan enforcement via middleware: check entry count, storage, and producer limits before accepting pushes. Return 402 with clear error if over limit.
-
-### Plan enforcement flow
-```
-Push request arrives
-  -> Authenticate via API key
-  -> Load tenant plan + current usage
-  -> Check: entry_count < plan.max_entries?
-  -> Check: storage_bytes < plan.max_storage?
-  -> Check: producer count < plan.max_producers?
-  -> If any limit exceeded: 402 Payment Required
-     {"error": "plan_limit_exceeded", "limit": "entries", "current": 1000, "max": 1000}
-  -> Process push
-  -> Update usage counters
-```
-
----
-
-## 7. Security
+## 6. Security
 
 ### Authentication
 - API key format: `vlt_<key_id(16hex)>_<secret(24hex)>` -- key_id for O(1) DB lookup, bcrypt hash of secret for verification
@@ -299,11 +241,6 @@ Push request arrives
 - Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
 - Docker: `no-new-privileges: true`
 
-### Billing security
-- Stripe webhook signature verification via `stripe.Webhook.construct_event()`
-- Checkout sessions created server-side only
-- No client-side price manipulation possible
-
 ### GDPR compliance
 - Account deletion with purge lifecycle (request -> grace period -> hard purge)
 - Data export endpoint (ZIP of all tenant entries + account data)
@@ -314,7 +251,6 @@ Push request arrives
 - [ ] CSRF protection implemented and tested
 - [ ] JWT cookie attributes verified in production
 - [ ] Rate limiting tested under load
-- [ ] Stripe webhook signature verification tested
 - [ ] Password reset flow implemented (v1: manual via admin, v2: self-serve)
 - [ ] At-rest encryption position documented (rely on volume encryption for v1)
 - [ ] Backup encryption configured
@@ -322,7 +258,7 @@ Push request arrives
 
 ---
 
-## 8. Deployment & Operations
+## 7. Deployment & Operations
 
 ### Docker Compose deployment
 ```
@@ -365,7 +301,7 @@ Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
 
 ---
 
-## 9. Design Decisions (Resolved)
+## 8. Design Decisions (Resolved)
 
 1. **Content format:** TEXT only for v1 (JSON-serializable data). Binary payloads need base64 encoding. Revisit for file sync.
 
@@ -375,11 +311,11 @@ Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
 
 4. **Sync cursor:** Server-assigned monotonic `change_seq` BIGINT via PostgreSQL SEQUENCE. Not timestamps. Eliminates clock skew, duplicate-timestamp, and cross-timezone issues.
 
-5. **Tombstone lifecycle:** Deleted entries stay in the change feed for the tenant's retention period (7 days free, 90 days pro). Background job hard-purges expired tombstones. Clients that miss the window must full-resync (cursor=0).
+5. **Tombstone lifecycle:** Deleted entries stay in the change feed for a retention window, after which a background job hard-purges them (not implemented yet). Clients that miss the window must full-resync (cursor=0).
 
 6. **Content schema evolution:** `schema_version` field on entries lets clients declare format version. Server stores it but does not validate content structure. Clients handle forward/backward compatibility.
 
-## 10. Open Questions (for v2)
+## 9. Open Questions (for v2)
 
 1. Should the platform offer webhooks (push notifications on new entries)?
 2. Should there be a bulk import endpoint for initial large-scale sync?
@@ -388,7 +324,7 @@ Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
 
 ---
 
-## 11. File Structure (v1)
+## 10. File Structure (v1)
 
 ```
 valt/
@@ -416,15 +352,11 @@ valt/
         sync.py                     # push, pull, status
         search.py                   # full-text search
         account.py                  # profile, update, delete, export
-        billing.py                  # Stripe checkout, portal, webhook
-        dashboard.py                # Web UI routes (login, settings, billing, sync status)
+        dashboard.py                # Web UI routes (login, settings, sync status)
       services/
         __init__.py
         tenant.py                   # Provisioning, per-tenant schema creation
         tenant_schema.py            # Schema resolution helper
-        billing.py                  # Stripe gateway
-        billing_config.py           # Plan definitions and limits
-        plan_limits.py              # Plan enforcement
         audit.py                    # Audit log writer
         purge.py                    # Background tombstone purge
       templates/
@@ -433,8 +365,7 @@ valt/
           login.html
           register.html
           settings.html             # API keys + account info
-          billing.html              # Plan + Stripe portal
-          sync_status.html          # Entry counts, device info
+          sync_status.html          # Entry counts by producer and kind
         partials/
           api_key_row.html
       static/
@@ -445,7 +376,6 @@ valt/
     test_auth.py
     test_sync.py
     test_search.py
-    test_billing.py
     test_tenant.py
     test_cli.py
   alembic/
@@ -457,7 +387,7 @@ valt/
   docs/
     design-spec.md                  # This file
   scripts/
-    stripe_setup.py                 # Create Stripe products/prices
+    migration_smoke.py              # Seeded upgrade/downgrade proof for migrations
   Dockerfile
   docker-compose.yml
   entrypoint.sh
