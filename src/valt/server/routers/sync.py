@@ -3,12 +3,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from valt.server.config import Settings, get_settings
 from valt.server.database import get_db
 from valt.server.middleware.auth import AuthContext, get_api_key_auth
 from valt.server.models import SyncIdempotency
@@ -25,11 +30,24 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/sync", tags=["sync"])
 
-# Max entries per push batch
-MAX_BATCH_SIZE = 1000
 
-# Max content size per entry (1 MB)
-MAX_CONTENT_SIZE = 1_048_576
+class _PushRoute(APIRoute):
+    """Keep request values out of push validation errors."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def handle_push(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                detail = [{"loc": error["loc"], "msg": error["msg"], "type": error["type"]} for error in exc.errors()]
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=detail) from exc
+
+        return handle_push
+
+
+_push_router = APIRouter(route_class=_PushRoute)
 
 
 def _advisory_lock_id(tenant_id: str) -> int:
@@ -71,44 +89,71 @@ def _request_hash(body: SyncPushRequest) -> str:
 # ---------------------------------------------------------------------------
 
 
-@router.post("/push", response_model=SyncPushResponse)
-async def sync_push(
+async def _validate_push(
     body: SyncPushRequest,
+    settings: Settings = Depends(get_settings),
+) -> SyncPushRequest:
+    if len(body.entries) > settings.SYNC_MAX_BATCH_SIZE:
+        raise RequestValidationError(
+            [
+                {
+                    "loc": ("body", "entries"),
+                    "msg": f"Batch too large (max {settings.SYNC_MAX_BATCH_SIZE} entries)",
+                    "type": "too_long",
+                }
+            ]
+        )
+
+    errors = []
+    for i, entry in enumerate(body.entries):
+        if len(entry.content.encode("utf-8")) > settings.SYNC_MAX_CONTENT_BYTES:
+            errors.append(
+                {
+                    "loc": ("body", "entries", i, "content"),
+                    "msg": f"Content exceeds {settings.SYNC_MAX_CONTENT_BYTES} UTF-8 bytes",
+                    "type": "too_long",
+                }
+            )
+        if entry.metadata is None:
+            continue
+        loc = ("body", "entries", i, "metadata")
+        try:
+            metadata = json.dumps(entry.metadata, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (ValueError, RecursionError):
+            errors.append({"loc": loc, "msg": "Metadata must be valid JSON", "type": "value_error"})
+        else:
+            if len(metadata.encode("utf-8")) > settings.SYNC_MAX_METADATA_BYTES:
+                errors.append(
+                    {
+                        "loc": loc,
+                        "msg": f"Metadata exceeds {settings.SYNC_MAX_METADATA_BYTES} compact JSON UTF-8 bytes",
+                        "type": "too_long",
+                    }
+                )
+    if errors:
+        raise RequestValidationError(errors)
+    return body
+
+
+@_push_router.post("/push", response_model=SyncPushResponse)
+async def sync_push(
+    body: SyncPushRequest = Depends(_validate_push),
     auth: AuthContext = Depends(get_api_key_auth),
     db: AsyncSession = Depends(get_db),
 ) -> SyncPushResponse:
     """Push a batch of entries to the tenant's data store.
 
     All entries are applied atomically within a single transaction.
-    Duplicates (same producer + source_id with matching content_hash) are skipped.
+    Identical live entries and repeated tombstones are skipped.
     """
     entries = body.entries
-
-    # --- Validate batch size ---
-    if len(entries) > MAX_BATCH_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Batch too large: {len(entries)} entries (max {MAX_BATCH_SIZE})",
-        )
 
     if len(entries) == 0:
         return SyncPushResponse(created=0, updated=0, skipped=0, deleted=0)
 
-    # --- Validate individual entries ---
+    # --- Detect duplicate identities ---
     seen_pairs: set[tuple[str, str]] = set()
     for i, entry in enumerate(entries):
-        if not entry.producer or not entry.source_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Entry {i}: producer and source_id are required",
-            )
-
-        if len(entry.content) > MAX_CONTENT_SIZE:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Entry {i}: content exceeds max size ({MAX_CONTENT_SIZE} bytes)",
-            )
-
         pair = (entry.producer, entry.source_id)
         if pair in seen_pairs:
             raise HTTPException(
@@ -167,7 +212,7 @@ async def sync_push(
         # Check if entry already exists
         existing = await db.execute(
             text(
-                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version "
+                f"SELECT id, content_hash, is_deleted, version, metadata, schema_version, kind "
                 f"FROM {schema}.entries "
                 f"WHERE producer = :producer AND source_id = :source_id"
             ),
@@ -186,6 +231,7 @@ async def sync_push(
                     text(
                         f"UPDATE {schema}.entries SET "
                         f"is_deleted = true, "
+                        f"kind = :kind, "
                         f"content_hash = :content_hash, "
                         f"deleted_at = :deleted_at, "
                         f"change_seq = nextval('{schema}.change_seq'), "
@@ -193,6 +239,7 @@ async def sync_push(
                         f"WHERE id = :id"
                     ),
                     {
+                        "kind": entry.kind,
                         "content_hash": entry_hash,
                         "deleted_at": datetime.now(UTC),
                         "updated_at": datetime.now(UTC),
@@ -203,18 +250,19 @@ async def sync_push(
             elif (
                 entry_hash == row["content_hash"]
                 and not row["is_deleted"]
+                and entry.kind == row["kind"]
                 and _same_metadata(entry.metadata, row["metadata"])
                 and entry.schema_version == row["schema_version"]
             ):
                 # Nothing the client sent differs from what is stored: skip
                 skipped += 1
             else:
-                # Content, metadata or schema_version changed, or a tombstoned
-                # entry is being pushed live again: update
+                # A field changed or a tombstoned entry is being pushed live again.
                 new_version = row["version"] + 1
                 await db.execute(
                     text(
                         f"UPDATE {schema}.entries SET "
+                        f"kind = :kind, "
                         f"content = :content, "
                         f"metadata = :metadata, "
                         f"content_hash = :content_hash, "
@@ -227,6 +275,7 @@ async def sync_push(
                         f"WHERE id = :id"
                     ),
                     {
+                        "kind": entry.kind,
                         "content": entry.content,
                         "metadata": json.dumps(entry.metadata) if entry.metadata else None,
                         "content_hash": entry_hash,
@@ -294,6 +343,9 @@ async def sync_push(
     )
 
     return SyncPushResponse(**response_data)
+
+
+router.include_router(_push_router)
 
 
 # ---------------------------------------------------------------------------

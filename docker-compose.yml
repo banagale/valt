@@ -12,6 +12,10 @@ services:
       API_SECRET_KEY: ${API_SECRET_KEY:?Set API_SECRET_KEY in .env (see .env.example, generate one with openssl rand -hex 32)}
       ENABLE_REGISTRATION: ${ENABLE_REGISTRATION:-true}
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
+      SYNC_MAX_REQUEST_BYTES: ${SYNC_MAX_REQUEST_BYTES:-10485760} # Raw HTTP body bytes per push
+      SYNC_MAX_BATCH_SIZE: ${SYNC_MAX_BATCH_SIZE:-1000} # Entries per push
+      SYNC_MAX_CONTENT_BYTES: ${SYNC_MAX_CONTENT_BYTES:-1048576} # UTF-8 content bytes per entry
+      SYNC_MAX_METADATA_BYTES: ${SYNC_MAX_METADATA_BYTES:-65536} # Compact JSON UTF-8 metadata bytes per entry
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       JWT_TOKEN_EXPIRE_HOURS: ${JWT_TOKEN_EXPIRE_HOURS:-24}

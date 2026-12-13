@@ -121,8 +121,105 @@ async def test_push_rejects_batch_exceeding_1000(sync_client: AsyncClient) -> No
         "/api/v1/sync/push",
         json={"entries": entries},
     )
-    assert response.status_code == 400
-    assert "Batch too large" in response.json()["detail"]
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "entries"]
+    assert "max 1000 entries" in error["msg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "value", "suffix", "message"),
+    [
+        ("producer", "example\x00", ["entries", 1, "producer"], "U+0000"),
+        ("kind", "example\x00", ["entries", 1, "kind"], "U+0000"),
+        ("source_id", "example\x00", ["entries", 1, "source_id"], "U+0000"),
+        ("content", "example\x00", ["entries", 1, "content"], "U+0000"),
+        ("metadata", {"list": [{"example\x00": "ok"}]}, ["entries", 1, "metadata"], "U+0000"),
+        ("metadata", {"list": [{"example": ["value\x00"]}]}, ["entries", 1, "metadata"], "U+0000"),
+        ("idempotency_key", "example\x00", ["idempotency_key"], "U+0000"),
+        ("content", "ééa", ["entries", 1, "content"], "4 UTF-8 bytes"),
+        ("metadata", {"k": "éa"}, ["entries", 1, "metadata"], "10 compact JSON UTF-8 bytes"),
+        ("metadata", {"k": "\ud800"}, ["entries", 1, "metadata"], "UTF-8"),
+    ],
+)
+async def test_push_rejects_invalid_batch_before_push_sql(
+    set_sync_limits,
+    sync_app: FastAPI,
+    sync_client: AsyncClient,
+    field: str,
+    value: object,
+    suffix: list,
+    message: str,
+) -> None:
+    from valt.server.database import get_db
+
+    set_sync_limits(SYNC_MAX_CONTENT_BYTES=4, SYNC_MAX_METADATA_BYTES=10)
+    session = _make_mock_db_session()
+
+    async def mock_get_db():
+        yield session
+
+    sync_app.dependency_overrides[get_db] = mock_get_db
+    first = _make_entry(content="")
+    second = _make_entry(source_id="entry-2", content="")
+    payload = {"entries": [first, second], "idempotency_key": "example-request"}
+    if field == "idempotency_key":
+        payload[field] = value
+    else:
+        second[field] = value
+
+    response = await sync_client.post(
+        "/api/v1/sync/push",
+        content=json.dumps(payload),
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 422
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", *suffix]
+    assert message in error["msg"]
+    assert set(error) == {"loc", "msg", "type"}
+    session.execute.assert_not_awaited()
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_push_accepts_exact_configured_limits(set_sync_limits, sync_client: AsyncClient) -> None:
+    set_sync_limits(SYNC_MAX_BATCH_SIZE=1, SYNC_MAX_CONTENT_BYTES=4, SYNC_MAX_METADATA_BYTES=10)
+    entry = {**_make_entry(content="éé"), "metadata": {"k": "é"}}
+
+    response = await sync_client.post("/api/v1/sync/push", json={"entries": [entry]})
+    assert response.status_code == 200
+    assert response.json()["created"] == 1
+
+    response = await sync_client.post("/api/v1/sync/push", json={"entries": [entry, {**entry, "source_id": "entry-2"}]})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "entries"]
+
+
+@pytest.mark.asyncio
+async def test_push_stores_valid_text_unchanged(sync_app: FastAPI, sync_client: AsyncClient) -> None:
+    from valt.server.database import get_db
+
+    session = _make_mock_db_session()
+
+    async def mock_get_db():
+        yield session
+
+    sync_app.dependency_overrides[get_db] = mock_get_db
+    entry = {
+        **_make_entry(source_id="example\x1f1", content="café\n\\u0000"),
+        "metadata": {"example\x1f": ["\\u0000", "é"]},
+    }
+    empty = _make_entry(source_id="example-2", content="")
+    response = await sync_client.post("/api/v1/sync/push", json={"entries": [entry, empty]})
+    assert response.status_code == 200
+    inserts = [call.args[1] for call in session.execute.await_args_list if str(call.args[0]).startswith("INSERT")]
+    for expected, params in zip([entry, empty], inserts, strict=True):
+        assert params["source_id"] == expected["source_id"]
+        assert params["content"] == expected["content"]
+    assert json.loads(inserts[0]["metadata"]) == entry["metadata"]
 
 
 @pytest.mark.asyncio
@@ -570,7 +667,9 @@ def _content_sha(content: str) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
-async def _push_against_stored_row(monkeypatch, entry: dict, stored: dict) -> tuple[dict, list[str]]:
+async def _push_against_stored_row(
+    monkeypatch, entry: dict, stored: dict, *, updates: list[dict] | None = None
+) -> tuple[dict, list[str]]:
     """Push one entry while the DB already holds ``stored`` for its (producer, source_id).
 
     Returns the response body and the SQL statements that ran, so a test can see
@@ -581,11 +680,21 @@ async def _push_against_stored_row(monkeypatch, entry: dict, stored: dict) -> tu
     from valt.server.middleware.auth import get_api_key_auth
 
     statements: list[str] = []
-    row = {"id": "row-1", "version": 1, "is_deleted": False, "schema_version": 1, "metadata": None, **stored}
+    row = {
+        "id": "row-1",
+        "kind": "note",
+        "version": 1,
+        "is_deleted": False,
+        "schema_version": 1,
+        "metadata": None,
+        **stored,
+    }
 
     async def mock_execute(query, *args, **kwargs):
         sql = str(query)
         statements.append(sql)
+        if updates is not None and sql.startswith("UPDATE"):
+            updates.append(args[0])
         result = MagicMock()
         result.scalar_one_or_none.return_value = "tenant_test"
         result.mappings.return_value.first.return_value = row if "SELECT id, content_hash" in sql else None
@@ -670,3 +779,38 @@ async def test_push_live_entry_over_tombstone_with_same_content_resurrects(monke
     )
     assert body["updated"] == 1
     assert any("is_deleted = false" in s for s in statements)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_deleted", "incoming_deleted", "result"),
+    [(False, False, "updated"), (False, True, "deleted"), (True, False, "updated"), (True, True, "skipped")],
+)
+async def test_push_kind_change_for_existing_entry(
+    monkeypatch, stored_deleted: bool, incoming_deleted: bool, result: str
+) -> None:
+    entry = {**_make_entry(kind="task", content="same"), "is_deleted": incoming_deleted}
+    stored = {"content_hash": _content_sha("same"), "is_deleted": stored_deleted}
+    updates: list[dict] = []
+    body, statements = await _push_against_stored_row(monkeypatch, entry, stored, updates=updates)
+
+    assert body == {count: int(count == result) for count in ("created", "updated", "skipped", "deleted")}
+    if result == "skipped":
+        assert not updates
+        return
+
+    (sql,) = (statement for statement in statements if statement.startswith("UPDATE"))
+    (params,) = updates
+    assert "kind = :kind" in sql
+    assert "change_seq = nextval(" in sql
+    assert params["kind"] == "task"
+    if result == "updated":
+        assert "version = :version" in sql
+        assert "is_deleted = false" in sql
+        assert params["version"] == 2
+        repeat, _ = await _push_against_stored_row(
+            monkeypatch, entry, {**stored, "kind": params["kind"], "is_deleted": False, "version": params["version"]}
+        )
+        assert repeat == {"created": 0, "updated": 0, "skipped": 1, "deleted": 0}
+    else:
+        assert "is_deleted = true" in sql

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
@@ -67,6 +68,7 @@ def create_test_app() -> FastAPI:
     from starlette.responses import Response
 
     import valt
+    from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
     from valt.server.middleware.request_id import RequestIDMiddleware
     from valt.server.routers import account, auth, dashboard, health, search, sync
 
@@ -81,21 +83,7 @@ def create_test_app() -> FastAPI:
         openapi_url="/openapi.json",
     )
 
-    # Security headers (same as production)
-    @app.middleware("http")
-    async def add_security_headers(request: Request, call_next) -> Response:
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
-
-    # Request ID middleware (harmless in tests)
-    app.add_middleware(RequestIDMiddleware)
-
-    # No rate-limit middleware in tests -- every test client shares one IP, so
-    # the per-IP buckets would drain across tests and return spurious 429s.
-    # The middleware itself is covered by tests/test_rate_limit.py.
-
+    app.add_middleware(PushBodyLimitMiddleware, max_bytes=settings.SYNC_MAX_REQUEST_BYTES)
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -104,6 +92,15 @@ def create_test_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # No rate-limit middleware in tests. The middleware is covered separately.
+    app.add_middleware(RequestIDMiddleware)
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
 
     app.include_router(health.router)
     app.include_router(auth.router)
@@ -124,6 +121,18 @@ def create_test_app() -> FastAPI:
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     return app
+
+
+@pytest.fixture
+def set_sync_limits(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Set sync limits through the environment for the current test."""
+
+    def set_limits(**limits: int) -> None:
+        for name, value in limits.items():
+            monkeypatch.setenv(name, str(value))
+        get_settings.cache_clear()
+
+    return set_limits
 
 
 @pytest.fixture

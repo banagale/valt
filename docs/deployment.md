@@ -153,8 +153,14 @@ Use Certbot to obtain certificates: `certbot --nginx -d valt.yourdomain.com`
 | `SESSION_COOKIE_SECURE` | No | `true` | Set `false` when the dashboard is served over plain HTTP |
 | `DATABASE_URL` | No | built from `DB_PASSWORD` by compose | Set it yourself only when running outside Docker Compose |
 | `JWT_TOKEN_EXPIRE_HOURS` | No | `24` | Session duration |
+| `SYNC_MAX_REQUEST_BYTES` | No | `10485760` (10 MiB) | Raw HTTP body bytes per push, including JSON envelope and escaping |
+| `SYNC_MAX_BATCH_SIZE` | No | `1000` | Entries per push |
+| `SYNC_MAX_CONTENT_BYTES` | No | `1048576` (1 MiB) | UTF-8 bytes of decoded content per entry |
+| `SYNC_MAX_METADATA_BYTES` | No | `65536` (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, without forced ASCII escaping. Null counts as zero bytes. |
 | `ERROR_MONITORING_ENABLED` | No | `false` | Enable Sentry (needs `sentry-sdk` installed; see Monitoring) |
 | `SENTRY_DSN` | No | | Sentry DSN |
+
+The four sync limits accept positive integers and apply to `POST /api/v1/sync/push`. Valt returns `413` for a raw body over its limit and `422` for decoded validation failures, including U+0000 or an exceeded batch, content, or metadata limit. An optional reverse-proxy body limit also applies. If the proxy limit is smaller, it can reject a request before Valt receives it. See the [push API reference](api-reference.md#post-apiv1syncpush) for validation details and how pushes update an entry's kind.
 
 ---
 

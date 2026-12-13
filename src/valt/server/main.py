@@ -12,6 +12,7 @@ from starlette.responses import Response
 
 import valt
 from valt.server.config import get_settings, validate_secret_key
+from valt.server.middleware.push_body_limit import PushBodyLimitMiddleware
 from valt.server.middleware.rate_limit import RateLimitMiddleware
 from valt.server.middleware.request_id import RequestIDMiddleware
 from valt.server.monitoring import init_sentry
@@ -81,21 +82,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Security headers middleware
-    @app.middleware("http")
-    async def add_security_headers(request: Request, call_next) -> Response:
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        return response
-
-    # Request ID middleware
-    app.add_middleware(RequestIDMiddleware)
-
-    # Rate limit middleware
-    app.add_middleware(RateLimitMiddleware)
-
-    # CORS middleware
+    # Register from innermost to outermost so rejection responses get headers.
+    app.add_middleware(PushBodyLimitMiddleware, max_bytes=settings.SYNC_MAX_REQUEST_BYTES)
     origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -104,6 +92,15 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(RequestIDMiddleware)
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next) -> Response:
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
 
     # Include routers
     app.include_router(health.router)
