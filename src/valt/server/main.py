@@ -115,10 +115,9 @@ def create_app() -> FastAPI:
     app.include_router(search.router)
     app.include_router(dashboard.router)
 
-    # Static files (dashboard CSS, etc.)
-    _static_dir = Path(__file__).parent / "static"
-    _static_dir.mkdir(exist_ok=True)
-    app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
+    # Static files (dashboard CSS and JS, vendored assets). The directory
+    # ships in the package; the server never creates it.
+    app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "static")), name="static")
 
     return app
 
