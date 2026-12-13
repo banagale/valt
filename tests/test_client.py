@@ -20,7 +20,6 @@ from valt.client import (
     ValtError,
     ValtForbiddenError,
     ValtNotFoundError,
-    ValtPlanLimitError,
     ValtRateLimitError,
     ValtServerError,
     ValtValidationError,
@@ -53,13 +52,6 @@ class TestExceptions:
         assert ValtNotFoundError("gone").retryable is False
         assert ValtValidationError("invalid").retryable is False
         assert ValtConflictError("conflict").retryable is False
-
-    def test_plan_limit_error_fields(self) -> None:
-        err = ValtPlanLimitError("over limit", limit="entries", current=1000, max_allowed=1000)
-        assert err.limit == "entries"
-        assert err.current == 1000
-        assert err.max_allowed == 1000
-        assert err.retryable is False
 
     def test_rate_limit_retry_after(self) -> None:
         err = ValtRateLimitError("slow down", retry_after=60)
@@ -104,14 +96,18 @@ class TestTransport:
         with pytest.raises(ValtAuthError):
             sdk_request(client, "GET", "/test")
 
-    def test_402_raises_plan_limit(self) -> None:
+    def test_402_raises_generic_error_with_context(self) -> None:
         client = MagicMock(spec=httpx.Client)
-        client.request.return_value = self._mock_response(
-            402, {"error": "plan_limit_exceeded", "limit": "entries", "current": 1000, "max": 1000}
-        )
-        with pytest.raises(ValtPlanLimitError) as exc_info:
+        body = {"error": "example_error", "detail": "payment required"}
+        client.request.return_value = self._mock_response(402, body, {"x-request-id": "req-402"})
+        with pytest.raises(ValtError) as exc_info:
             sdk_request(client, "GET", "/test")
-        assert exc_info.value.limit == "entries"
+        err = exc_info.value
+        assert type(err) is ValtError
+        assert err.status_code == 402
+        assert err.request_id == "req-402"
+        assert err.error_code == "example_error"
+        assert err.body == body
 
     def test_403_raises_forbidden(self) -> None:
         client = MagicMock(spec=httpx.Client)
@@ -195,12 +191,10 @@ class TestTransport:
 
     def test_error_preserves_error_code(self) -> None:
         client = MagicMock(spec=httpx.Client)
-        client.request.return_value = self._mock_response(
-            402, {"error": "plan_limit_exceeded", "limit": "entries", "current": 5, "max": 5}
-        )
-        with pytest.raises(ValtPlanLimitError) as exc_info:
+        client.request.return_value = self._mock_response(409, {"error": "example_conflict"})
+        with pytest.raises(ValtConflictError) as exc_info:
             sdk_request(client, "GET", "/test")
-        assert exc_info.value.error_code == "plan_limit_exceeded"
+        assert exc_info.value.error_code == "example_conflict"
 
 
 # ---------------------------------------------------------------------------

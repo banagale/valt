@@ -95,14 +95,8 @@
   color: #212529;
 }
 
-/* Plan badge */
-.vlt-plan-badge {
-  font-size: 0.8rem;
-}
-
 /* Tables */
-.vlt-stats-table th,
-.vlt-plan-table th {
+.vlt-stats-table th {
   font-weight: 500;
   font-size: 0.82rem;
 }

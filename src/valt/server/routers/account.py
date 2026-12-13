@@ -30,7 +30,6 @@ router = APIRouter(prefix="/api/v1/account", tags=["account"])
 class TenantInfo(BaseModel):
     name: str
     slug: str
-    plan: str
 
     model_config = {"from_attributes": True}
 
@@ -91,7 +90,6 @@ async def get_account(
         tenant=TenantInfo(
             name=tenant.name,
             slug=tenant.slug,
-            plan=tenant.plan,
         ),
     )
 
@@ -157,7 +155,6 @@ async def update_account(
         tenant=TenantInfo(
             name=tenant.name,
             slug=tenant.slug,
-            plan=tenant.plan,
         ),
     )
 
@@ -232,7 +229,6 @@ async def export_account(
         tenant=TenantInfo(
             name=tenant.name,
             slug=tenant.slug,
-            plan=tenant.plan,
         ),
     )
 

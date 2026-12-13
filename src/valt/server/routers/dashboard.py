@@ -395,39 +395,6 @@ async def revoke_api_key(
 
 
 # ---------------------------------------------------------------------------
-# Billing
-# ---------------------------------------------------------------------------
-
-
-@router.get("/billing", response_class=HTMLResponse)
-async def billing_page(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
-    """Render the billing page (auth required)."""
-    current_user = await _get_optional_user(request, db)
-    if current_user is None:
-        return _login_redirect()
-
-    settings = get_settings()
-
-    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
-    tenant = result.scalar_one_or_none()
-    plan = tenant.plan if tenant else "free"
-
-    return templates.TemplateResponse(
-        request,
-        "cloud/billing.html",
-        {
-            "current_user": current_user,
-            "plan": plan,
-            "self_hosted": settings.SELF_HOSTED,
-            "stripe_enabled": bool(settings.STRIPE_SECRET_KEY),
-        },
-    )
-
-
-# ---------------------------------------------------------------------------
 # Sync Status
 # ---------------------------------------------------------------------------
 

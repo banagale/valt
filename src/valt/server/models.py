@@ -4,7 +4,6 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
-    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -72,11 +71,7 @@ class Tenant(TimestampMixin, Base):
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     schema_name: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     owner_id: Mapped[str] = mapped_column(Text, ForeignKey("users.id"), nullable=False)
-    plan: Mapped[str] = mapped_column(String(50), server_default=text("'free'"), nullable=False)
-    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
-    entry_count: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
-    storage_bytes: Mapped[int] = mapped_column(BigInteger, server_default=text("0"), nullable=False)
 
     owner: Mapped[User] = relationship("User", back_populates="tenants", lazy="selectin")
     api_keys: Mapped[list[ApiKey]] = relationship("ApiKey", back_populates="tenant", lazy="selectin")
@@ -202,24 +197,6 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     details: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=text("now()"),
-        nullable=False,
-    )
-
-
-class UsageEvent(Base):
-    __tablename__ = "usage_events"
-
-    id: Mapped[str] = mapped_column(
-        Text,
-        primary_key=True,
-        server_default=text("gen_random_uuid()::text"),
-    )
-    tenant_id: Mapped[str] = mapped_column(Text, nullable=False)
-    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    count: Mapped[int] = mapped_column(Integer, server_default=text("1"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("now()"),

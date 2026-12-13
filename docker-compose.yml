@@ -20,9 +20,6 @@ services:
       # (login appears to work, /cloud/settings bounces back to /login).
       # Default true assumes you're behind HTTPS (reverse proxy or otherwise).
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
-      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
-      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
-      SELF_HOSTED: ${SELF_HOSTED:-true}
       ERROR_MONITORING_ENABLED: ${ERROR_MONITORING_ENABLED:-false}
       SENTRY_DSN: ${SENTRY_DSN:-}
     depends_on:
