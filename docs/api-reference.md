@@ -540,7 +540,10 @@ Return account and tenant metadata as JSON. This is not a full data export. The 
 
 ## Error Format
 
-API errors return JSON with a `detail` field. An unexpected API failure returns HTTP `500` with `{"detail": "Internal Server Error"}`. Dashboard errors can use a browser response with the same `X-Request-ID` header.
+Errors from API endpoints return JSON with a `detail` field. Rejected CORS preflights return
+HTTP `400` with a plain-text body and the `X-Request-ID` header. An unexpected
+API failure returns HTTP `500` with `{"detail": "Internal Server Error"}`.
+Dashboard errors can use a browser response with the same `X-Request-ID` header.
 
 ```json
 {

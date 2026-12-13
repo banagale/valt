@@ -103,17 +103,27 @@ async def test_policy_on_response(path: str, status: int, content_type: str | No
     assert "strict-transport-security" not in resp.headers
 
 
-async def test_policy_on_cors_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_policy_on_cors_preflight(monkeypatch: pytest.MonkeyPatch, allowed: bool) -> None:
     monkeypatch.setenv("ALLOWED_ORIGINS", ORIGIN)
     get_settings.cache_clear()
     app = create_test_app()
     async for ac in _client(_serve(app)):
         resp = await ac.options(
             "/api/v1/health",
-            headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"},
+            headers={
+                "Origin": ORIGIN if allowed else "https://other.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
         )
-    assert resp.status_code == 200
-    assert resp.headers["access-control-allow-origin"] == ORIGIN
+    if allowed:
+        assert resp.status_code == 200
+        assert resp.headers["access-control-allow-origin"] == ORIGIN
+    else:
+        assert resp.status_code == 400
+        assert resp.headers["content-type"].startswith("text/plain")
+        assert resp.text == "Disallowed CORS origin"
+        assert "x-request-id" in resp.headers
     _assert_policy(resp)
 
 
