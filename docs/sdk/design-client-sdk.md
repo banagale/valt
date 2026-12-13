@@ -32,7 +32,7 @@ The primary consumers are CLI commands that run synchronously, so the SDK uses `
 
 ### The caller owns cursors
 
-The SDK returns `next_cursor` from every pull; the caller persists it wherever it keeps its own state (its database, a JSON file). Every tool stores state differently, so the SDK writes no state of its own. A small optional helper, `FileCursorStore`, covers the simple case.
+The SDK returns `next_cursor` from every pull. The caller persists it for the tenant and filter set, alongside its own state. A small optional helper, `FileCursorStore`, can store those cursors in a JSON file.
 
 ### No automatic retries
 
@@ -179,7 +179,9 @@ The API key is the only credential the SDK uses. Session tokens are for the dash
 
 ### Cursor model
 
-The server assigns a monotonic `change_seq` to every write in a tenant. A pull returns entries with `change_seq` above the cursor, ascending, tombstones included. The cursor is a plain integer, shared across producers and kinds, so it has gaps when filtered; always continue from the returned `next_cursor`.
+Pull is incremental latest-state sync. Each pull returns current rows with `change_seq` above the cursor in ascending order. Several edits to the same `(producer, source_id)` between pulls can appear as a single row with the latest state. A delete is visible as a tombstone while that row is still deleted and matches the pull filters. A resurrection before the next pull can hide the intermediate delete.
+
+Sequence numbers span the tenant, so filtered pulls may have gaps. The caller owns a cursor for each tenant and distinct producer/kind filter set. Continue from that feed's returned `next_cursor` and start at zero for a new or broader filter so earlier matches are included. Filters use the current kind. An entry that changes kind can leave the old filter without a tombstone.
 
 ### Pagination
 
@@ -198,18 +200,18 @@ for page in client.sync.iter_pull(cursor=store.get("example"), producers=["examp
 
 ### Push
 
-`(producer, source_id)` identifies an entry. A push creates it, updates it when content, kind, metadata or schema version changed, or skips it when nothing changed. A push with `is_deleted=True` writes a tombstone, which pulls deliver to other machines. Whole batches are atomic. An `idempotency_key` makes a retried batch return the original counts instead of applying again; the key is scoped to the API key.
+`(producer, source_id)` identifies an entry. A push creates it, updates it when content, kind, metadata or schema version changed, or skips it when nothing changed. A push with `is_deleted=True` writes a tombstone. Whole batches are atomic. An `idempotency_key` makes a retried batch return the original counts instead of applying again; the key is scoped to the API key.
 
-The push response has counts, not a cursor. Call `sync.status()` for the current `highest_change_seq`.
+The push response reports counts. The `highest_change_seq` from `sync.status()` describes the tenant as of the status read and can include other writers' commits.
 
 ### First sync on a machine
 
-1. **Known-empty remote** (first machine, new account): push all local data, then read `highest_change_seq` from `status()` and use it as the pull cursor from then on.
-2. **Existing or unknown remote:** pull from cursor 0 first and merge the remote entries into local state, then push local-only changes. Seeding the cursor from `status()` here would skip entries that were already on the server.
+1. **Known-empty remote with no concurrent writer:** push all local data, then seed the pull cursor from `status().highest_change_seq` while you are still the only writer.
+2. **Existing or unknown remote, or possible concurrent writes:** pull from cursor 0 and merge the remote entries into local state, then push local-only changes. Continue from the cursor of the last applied pull page so previously unseen rows can still be fetched.
 
 ### Conflicts
 
-Last write wins at the server, by receive order. The SDK does no conflict detection; a tool that needs it compares `version` or its own content before pushing.
+Pushes are serialized per tenant. The last committed write determines the current state, regardless of request arrival time or client timestamps. The SDK applies no conflict detection.
 
 ### Offline work
 

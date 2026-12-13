@@ -109,11 +109,11 @@ The [API reference](api-reference.md) documents every endpoint, status code and 
 
 Push bodies are uncompressed JSON. **Not implemented:** gzip request bodies.
 
-**Pull.** Returns entries with `change_seq` greater than the cursor, ascending, tombstones included, filtered by producers and kinds, up to 1,000 per page, with `next_cursor` and `has_more`. With no rows, `next_cursor` equals the caller's cursor. Clients store the cursor and advance it only after processing a page. A kind change appears in pulls for the new kind.
+**Pull.** Incremental latest-state sync returns the current row for each matching `(producer, source_id)` whose `change_seq` exceeds the cursor, in ascending sequence order. Multiple edits before a pull coalesce into the latest state. A tombstone is visible while it is the current row and matches the filters. If an entry is deleted and resurrected between pulls, the next pull can return only the resurrected row. Filters use the row's current kind, so a kind change appears under the new kind and emits no removal under the old kind.
 
-**Ordering guarantee.** Within a tenant, "every change with `change_seq` above my cursor" is complete and ordered, because of write serialization.
+**Cursors.** Each page contains up to 1,000 rows, plus `next_cursor` and `has_more`. An empty page returns the caller's cursor unchanged. The caller keeps a separate cursor for each tenant and distinct producer/kind filter set and advances it only after applying the page. Start at zero when adding or broadening a filter so older rows in the new scope are included. Seed a cursor from status only when local state already covers that scope and no other writer can commit between the initial push and the status read.
 
-**Conflict resolution.** Last write wins, by server receive order, not client timestamps. There is no merge and no conflict detection. If multi-writer conflict detection is needed later, it would take a base version on push and a `409` on mismatch; **not implemented**.
+**Ordering and conflict resolution.** The tenant lock makes sequence visibility follow transaction commit order. Concurrent pushes may acquire the lock in a different order from request arrival. The last committed write determines an entry's state, independently of client timestamps. Valt applies writes without merging or detecting conflicts.
 
 ---
 
@@ -201,7 +201,7 @@ The [deployment guide](deployment.md) is the operator reference. Design points:
 ## 8. Design decisions
 
 1. **Content format.** Text only. Binary payloads need encoding.
-2. **Conflict resolution.** Last write wins by server receive order. No merge, no CRDTs.
+2. **Conflict resolution.** The last committed write determines the entry's state.
 3. **Multi-tool tenants.** One account, one tenant, many tools. `producer` namespaces entries, and `UNIQUE(producer, source_id)` applies per tenant schema.
 4. **Sync cursor.** The server-assigned `change_seq`, not timestamps, which avoids clock skew and duplicate-timestamp problems.
 5. **Tombstones.** Kept in the change feed so clients that were offline can still observe deletes.
