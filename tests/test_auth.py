@@ -544,6 +544,9 @@ class _MutationDb(_AccountDb):
         obj.last_used_at = None
         self.added.append(obj)
 
+    def add_all(self, objs) -> None:
+        self.added.extend(objs)
+
     async def commit(self) -> None:
         self.commits += 1
 
