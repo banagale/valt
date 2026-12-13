@@ -1,4 +1,4 @@
-"""Seeded upgrade/downgrade proof for Alembic migration 004 on a real PostgreSQL.
+"""Seeded upgrade/downgrade proof for Alembic migrations 004+ on a real PostgreSQL.
 
 Run against a disposable, empty database (CI's migration-smoke service, or a
 throwaway local container):
@@ -19,7 +19,10 @@ The script refuses to touch a database that already has tables. It:
 4. Creates a tenant with the current code (no device_id), downgrades to 003
    and checks that structure (not data) is restored, including device_id on
    that new tenant.
-5. Upgrades to head again and runs ``alembic check``.
+5. Upgrades to 004 again, then checks the later revisions: users.token_version
+   (including a downgrade to 005 and back), and the email lowercasing, which
+   must refuse to run while two accounts differ only by letter case.
+6. Runs ``alembic check``.
 """
 
 from __future__ import annotations
@@ -31,8 +34,6 @@ import sys
 from pathlib import Path
 
 import asyncpg
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,7 +57,8 @@ def asyncpg_dsn(url: str) -> str:
     return url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
-def alembic(*args: str, expect_failure: bool = False) -> None:
+def alembic(*args: str, expect_failure: str | None = None) -> None:
+    """Run alembic. With expect_failure, require it to fail with that message."""
     print(f"$ alembic {' '.join(args)}", flush=True)
     proc = subprocess.run(
         [sys.executable, "-m", "alembic", *args],
@@ -68,9 +70,9 @@ def alembic(*args: str, expect_failure: bool = False) -> None:
     if expect_failure:
         if proc.returncode == 0:
             sys.exit(f"alembic {' '.join(args)} succeeded but was expected to fail:\n{output}")
-        if "unsafe tenant schema name" not in output:
+        if expect_failure not in output:
             sys.exit(f"alembic {' '.join(args)} failed for an unexpected reason:\n{output}")
-        print("  failed as expected: unsafe tenant schema name", flush=True)
+        print(f"  failed as expected: {expect_failure}", flush=True)
         return
     if proc.returncode != 0:
         sys.exit(f"alembic {' '.join(args)} failed ({proc.returncode}):\n{output}")
@@ -167,8 +169,7 @@ async def seed_003(conn: asyncpg.Connection) -> None:
 
 
 async def assert_retired_state_absent(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
-    head = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head()
-    check(await version(conn) == head, f"alembic_version is {head}")
+    check(await version(conn) == "004", "alembic_version is 004")
     for table in RETIRED_TABLES:
         check(not await table_exists(conn, f"public.{table}"), f"table {table} dropped")
     check(not await table_exists(conn, "public.ix_devices_device_id"), "index ix_devices_device_id dropped")
@@ -199,6 +200,51 @@ async def create_current_tenant() -> str:
         await engine.dispose()
 
 
+async def check_token_version(conn: asyncpg.Connection) -> None:
+    print("== upgrade 006: users.token_version", flush=True)
+    alembic("upgrade", "006")
+    check(await column_exists(conn, "public", "users", "token_version"), "users.token_version added")
+    check(
+        await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-1'") == 0,
+        "existing user starts at token_version 0",
+    )
+    await conn.execute("INSERT INTO users (id, email, hashed_password) VALUES ('user-2', 'two@example.test', 'x')")
+    check(
+        await conn.fetchval("SELECT token_version FROM users WHERE id = 'user-2'") == 0,
+        "new user defaults to token_version 0",
+    )
+    await conn.execute("DELETE FROM users WHERE id = 'user-2'")
+
+    print("== downgrade 005 and upgrade 006", flush=True)
+    alembic("downgrade", "005")
+    check(not await column_exists(conn, "public", "users", "token_version"), "users.token_version dropped")
+    alembic("upgrade", "006")
+    check(await column_exists(conn, "public", "users", "token_version"), "users.token_version restored")
+
+
+async def emails(conn: asyncpg.Connection) -> dict[str, str]:
+    return {r["id"]: r["email"] for r in await conn.fetch("SELECT id, email FROM users")}
+
+
+async def check_lowercase_emails(conn: asyncpg.Connection) -> None:
+    print("== 007: case-only email collision refuses the upgrade", flush=True)
+    await conn.execute(
+        "INSERT INTO users (id, email, hashed_password) VALUES "
+        "('user-2', 'Mixed.Case@Example.test', 'x'), ('user-3', 'USER@example.test', 'x')"
+    )
+    before = await emails(conn)
+    alembic("upgrade", "head", expect_failure="differing only by letter case")
+    check(await version(conn) == "006", "still at 006")
+    check(await emails(conn) == before, "emails unchanged")
+
+    print("== 007: lowercase existing emails", flush=True)
+    await conn.execute("DELETE FROM users WHERE id = 'user-3'")
+    alembic("upgrade", "head")
+    after = await emails(conn)
+    check(after["user-2"] == "mixed.case@example.test", "mixed-case email lowercased")
+    check(after["user-1"] == "user@example.test", "lowercase email untouched")
+
+
 async def main() -> None:
     conn = await asyncpg.connect(asyncpg_dsn(database_url()))
     try:
@@ -214,15 +260,15 @@ async def main() -> None:
             "INSERT INTO tenants (id, name, slug, schema_name, owner_id) "
             "VALUES ('tenant-bad', 'Bad', 'bad', 'Bad-Name', 'user-1')"
         )
-        alembic("upgrade", "head", expect_failure=True)
+        alembic("upgrade", "004", expect_failure="unsafe tenant schema name")
         check(await version(conn) == "003", "still at 003")
         check(await table_exists(conn, "public.devices"), "devices untouched")
         check(await column_exists(conn, "public", "tenants", "plan"), "tenants.plan untouched")
         check(await column_exists(conn, ACTIVE_SCHEMA, "entries", "device_id"), "tenant device_id untouched")
         await conn.execute("DELETE FROM tenants WHERE id = 'tenant-bad'")
 
-        print("== upgrade head", flush=True)
-        alembic("upgrade", "head")
+        print("== upgrade 004", flush=True)
+        alembic("upgrade", "004")
         await assert_retired_state_absent(conn, (ACTIVE_SCHEMA, INACTIVE_SCHEMA))
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
@@ -257,11 +303,14 @@ async def main() -> None:
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
 
-        print("== upgrade head again", flush=True)
-        alembic("upgrade", "head")
+        print("== upgrade 004 again", flush=True)
+        alembic("upgrade", "004")
         await assert_retired_state_absent(conn, registered)
         for schema, rows in before.items():
             check(await entry_rows(conn, schema) == rows, f"{schema} entries intact")
+
+        await check_token_version(conn)
+        await check_lowercase_emails(conn)
     finally:
         await conn.close()
 

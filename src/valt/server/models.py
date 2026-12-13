@@ -7,6 +7,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -54,6 +55,8 @@ class User(TimestampMixin, Base):
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
     is_verified: Mapped[bool] = mapped_column(Boolean, server_default=text("false"), nullable=False)
+    # Embedded in every session token; incrementing it revokes all of them.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
 
     tenants: Mapped[list[Tenant]] = relationship("Tenant", back_populates="owner", lazy="selectin")
 

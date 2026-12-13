@@ -77,6 +77,8 @@ src/valt/
       dashboard.py                # Dashboard endpoints
       health.py                   # Health check
     services/
+      identity.py                 # Canonical email, registration gate, login, active tenant
+      passwords.py                # Password rules, bcrypt hashing (threaded helpers, dummy hash)
       tenant.py                   # Tenant provisioning
       tenant_schema.py            # Schema name lookup + validation
 
@@ -85,11 +87,15 @@ alembic/versions/
   002_add_stripe_customer_id.py   # stripe_customer_id on tenants
   003_add_response_json_to_sync_idempotency.py  # Idempotency response caching
   004_remove_billing_metering_and_devices.py     # Drops the billing, metering and device tables and columns
+  005_drop_deleted_tenants_purge_due_at.py       # Drops deleted_tenants.purge_due_at (operator sets the grace period)
+  006_add_user_token_version.py   # users.token_version (session revocation)
+  007_lowercase_user_emails.py    # Lowercases users.email; refuses on case-only duplicates
 
 tests/
   conftest.py                     # Test app factory, fixtures (mocked DB)
   test_account.py                 # Account GET, PATCH and export responses
-  test_auth.py                    # Auth + JWT tests
+  test_auth.py                    # Auth + JWT tests, session revocation, same-origin rule
+  test_identity.py                # Identity service, lowercase email, registration gate
   test_cli.py                     # CLI command tests
   test_health.py                  # Health endpoint tests
   test_schemas.py                 # Pydantic validation tests

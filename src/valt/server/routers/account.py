@@ -6,16 +6,16 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import CurrentUser, get_current_user
 from valt.server.models import ApiKey, DeletedTenant, Tenant, User
-from valt.server.routers.auth import require_same_origin
-from valt.server.schemas import NewPassword
-from valt.server.services.passwords import hash_password, verify_password
+from valt.server.routers.auth import get_current_user_for_mutation
+from valt.server.schemas import Email, NewPassword
+from valt.server.services.passwords import hash_password_in_thread, verify_password_in_thread
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class AccountResponse(BaseModel):
 
 
 class AccountUpdateRequest(BaseModel):
-    email: EmailStr | None = None
+    email: Email | None = None
     password: NewPassword | None = None
     current_password: str
 
@@ -122,18 +122,20 @@ async def get_account(
 @router.patch("", response_model=AccountResponse)
 async def update_account(
     body: AccountUpdateRequest,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> AccountResponse:
-    """Update email or password. current_password is always required."""
+    """Update email or password. current_password is always required.
+
+    A password change signs out every session, including this one.
+    """
     result = await db.execute(select(User).where(User.id == current_user.user_id))
     user = result.scalar_one_or_none()
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     # Verify current password before any changes
-    if not verify_password(body.current_password, user.hashed_password):
+    if not await verify_password_in_thread(body.current_password, user.hashed_password):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Current password is incorrect",
@@ -153,7 +155,9 @@ async def update_account(
         logger.info("Account email update: user=%s", current_user.user_id)
 
     if body.password is not None:
-        updates["hashed_password"] = hash_password(body.password)
+        updates["hashed_password"] = await hash_password_in_thread(body.password)
+        # Revoke every session, the caller's included; no replacement is issued.
+        updates["token_version"] = User.token_version + 1
         logger.info("Account password update: user=%s", current_user.user_id)
 
     if updates:
@@ -186,8 +190,7 @@ async def update_account(
 
 @router.delete("", response_model=DeleteAccountResponse)
 async def delete_account(
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> DeleteAccountResponse:
     """Deactivate the account and record the deletion request for operator purge."""

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import secrets
 from urllib.parse import urlparse
 from uuid import UUID
@@ -14,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valt.server.config import get_settings
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import COOKIE_NAME, CurrentUser, create_access_token, get_current_user
-from valt.server.models import ApiKey, Tenant, User
+from valt.server.models import ApiKey
 from valt.server.schemas import (
     ApiKeyCreate,
     ApiKeyCreated,
@@ -23,20 +22,11 @@ from valt.server.schemas import (
     LoginResponse,
     RegisterRequest,
 )
-from valt.server.services.passwords import hash_password, verify_password
-from valt.server.services.tenant import create_tenant
+from valt.server.services import identity
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
-
-
-def _slugify(name: str) -> str:
-    """Convert a name to a URL-safe slug."""
-    slug = name.lower().strip()
-    slug = re.sub(r"[^a-z0-9]+", "-", slug)
-    slug = slug.strip("-")
-    return slug or "tenant"
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -72,6 +62,21 @@ async def require_same_origin(request: Request) -> None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF validation failed")
 
 
+async def get_current_user_for_mutation(
+    request: Request,
+    current_user: CurrentUser = Depends(get_current_user),
+) -> CurrentUser:
+    """get_current_user for unsafe API routes, with CSRF protection for cookie sessions.
+
+    A cookie-authenticated request must come from a trusted Origin or
+    Referer. A Bearer JWT is exempt: browsers never attach one on their own,
+    so a cross-site page cannot make the request carry it.
+    """
+    if current_user.credential == "cookie":
+        await require_same_origin(request)
+    return current_user
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -83,41 +88,27 @@ async def register(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
-    """Register a new user account and create their tenant."""
-    settings = get_settings()
+    """Register a new user account and create their tenant.
 
-    if not settings.ENABLE_REGISTRATION:
+    Open until the first account exists, then only while REGISTRATION_ENABLED is true.
+    """
+    try:
+        user, tenant = await identity.register_user(db, body.email, body.password)
+    except identity.RegistrationClosed as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Registration is currently disabled",
-        )
-
-    # Check for existing user
-    result = await db.execute(select(User).where(User.email == body.email))
-    if result.scalar_one_or_none() is not None:
+        ) from exc
+    except identity.EmailAlreadyRegistered as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email already registered",
-        )
-
-    # Create user
-    hashed = hash_password(body.password)
-    user = User(email=body.email, hashed_password=hashed)
-    db.add(user)
-    await db.flush()  # Get user.id assigned
-
-    # Create tenant
-    slug = _slugify(body.email.split("@")[0])
-    # Ensure slug uniqueness by appending random suffix
-    slug = f"{slug}-{secrets.token_hex(4)}"
-    tenant = await create_tenant(db, user_id=user.id, name=body.email.split("@")[0], slug=slug)
-
-    await db.commit()
-
-    logger.info("Registered user=%s tenant=%s", user.id, tenant.id)
+        ) from exc
+    except identity.InvalidRegistration as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     # Return JWT + set session cookie
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     _set_session_cookie(response, token)
     return LoginResponse(access_token=token)
 
@@ -134,10 +125,9 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ) -> LoginResponse:
     """Authenticate and return a JWT (also sets httponly cookie)."""
-    result = await db.execute(select(User).where(User.email == body.email))
-    user = result.scalar_one_or_none()
+    user = await identity.authenticate(db, body.email, body.password)
 
-    if user is None or not verify_password(body.password, user.hashed_password):
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -149,9 +139,7 @@ async def login(
             detail="Account is deactivated",
         )
 
-    # Get the user's tenant
-    result = await db.execute(select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True)))
-    tenant = result.scalar_one_or_none()
+    tenant = await identity.active_tenant(db, user)
 
     if tenant is None:
         raise HTTPException(
@@ -159,7 +147,7 @@ async def login(
             detail="No active tenant found for user",
         )
 
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
 
     _set_session_cookie(response, token)
 
@@ -176,8 +164,7 @@ async def login(
 @router.post("/api-keys", status_code=status.HTTP_201_CREATED, response_model=ApiKeyCreated)
 async def create_api_key(
     body: ApiKeyCreate,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> ApiKeyCreated:
     """Create a new API key for the current user's tenant."""
@@ -242,8 +229,7 @@ async def list_api_keys(
 @router.delete("/api-keys/{key_uuid}", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_api_key(
     key_uuid: UUID,
-    _csrf: None = Depends(require_same_origin),
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(get_current_user_for_mutation),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Revoke an API key (set is_active=False)."""

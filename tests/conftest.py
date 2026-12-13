@@ -20,7 +20,7 @@ os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
 def _configure_test_env() -> None:
     """Set environment variables required for test settings and clear the LRU cache."""
     os.environ["API_SECRET_KEY"] = TEST_SECRET_KEY
-    os.environ["ENABLE_REGISTRATION"] = "true"
+    os.environ["REGISTRATION_ENABLED"] = "true"
     os.environ["ENABLE_DOCS"] = "true"
     os.environ["JWT_TOKEN_EXPIRE_HOURS"] = "1"
     os.environ["LOG_LEVEL"] = "warning"
@@ -35,13 +35,13 @@ def _configure_test_env() -> None:
 def _reset_settings_cache_around_each_test() -> None:
     """Snapshot env + clear settings cache before each test, restore after.
 
-    Several tests mutate env vars (ENABLE_REGISTRATION,
+    Several tests mutate env vars (REGISTRATION_ENABLED,
     SESSION_COOKIE_SECURE) and rely on get_settings.cache_clear(). If a
     test forgets to restore, the leak corrupts later tests. This fixture
     snapshots and restores the relevant subset.
     """
     snapshot_keys = {
-        "ENABLE_REGISTRATION",
+        "REGISTRATION_ENABLED",
         "SESSION_COOKIE_SECURE",
         "ENABLE_DOCS",
         "ALLOWED_ORIGINS",

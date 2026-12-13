@@ -10,7 +10,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://valt:${DB_PASSWORD:?Set DB_PASSWORD in .env (see .env.example, generate one with openssl rand -hex 24)}@db:5432/valt
       # Required, 32+ characters. The server refuses to start without it.
       API_SECRET_KEY: ${API_SECRET_KEY:?Set API_SECRET_KEY in .env (see .env.example, generate one with openssl rand -hex 32)}
-      ENABLE_REGISTRATION: ${ENABLE_REGISTRATION:-true}
+      # Sign-up closes once the first account exists; true keeps it open.
+      REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
       ENABLE_DOCS: ${ENABLE_DOCS:-false}
       SYNC_MAX_REQUEST_BYTES: ${SYNC_MAX_REQUEST_BYTES:-10485760} # Raw HTTP body bytes per push
       SYNC_MAX_BATCH_SIZE: ${SYNC_MAX_BATCH_SIZE:-1000} # Entries per push

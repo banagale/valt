@@ -158,7 +158,7 @@ GET  /api/v1/search?q=<query>&kinds=<filter>&limit=50
 
 ### Auth (public)
 ```
-POST /api/v1/auth/register    - email + password signup (when ENABLE_REGISTRATION=true)
+POST /api/v1/auth/register    - email + password signup (until the first account exists, or while REGISTRATION_ENABLED=true)
 POST /api/v1/auth/login       - returns JWT (httponly cookie + response body)
 POST /api/v1/auth/api-keys    - create API key (JWT auth)
 GET  /api/v1/auth/api-keys    - list keys (JWT auth)
@@ -225,13 +225,13 @@ The CLI is the reference client. Tool integrations (like bloon) use it as a libr
 
 ### Authentication
 - API key format: `vlt_<key_id(16hex)>_<secret(24hex)>` -- key_id for O(1) DB lookup, bcrypt hash of secret for verification
-- JWT for dashboard sessions: httponly cookie, Secure flag, SameSite=Lax
+- JWT for dashboard sessions: HS256 (fixed), httponly cookie, Secure flag, SameSite=Lax
 - JWT expiry: configurable (default 24h), no refresh tokens in v1
 - Password hashing: bcrypt with work factor 12
 
 ### Session security
-- CSRF protection: SameSite=Lax cookies + Origin header validation on state-changing requests
-- Session rotation: new JWT issued on login, old sessions not explicitly revoked (stateless JWT)
+- CSRF protection: SameSite=Lax cookies + Origin header validation on state-changing requests authenticated by the session cookie (Bearer-JWT requests are exempt; browsers never send that header on their own)
+- Session revocation: every JWT carries the user's `token_version`; a password change increments it, which ends every existing session (the caller's included)
 - Cookie attributes: `HttpOnly`, `Secure` (in production), `SameSite=Lax`, `Path=/`
 
 ### Data isolation

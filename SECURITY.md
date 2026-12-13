@@ -15,5 +15,5 @@ Only the latest release receives security fixes.
 ## Running Valt safely
 
 - Set a strong, random `API_SECRET_KEY` (`openssl rand -hex 32`) and a non-default `DB_PASSWORD` before exposing the server.
-- Turn `ENABLE_REGISTRATION` off once your accounts exist.
+- Leave `REGISTRATION_ENABLED` at `false`: registration then closes once the first account exists. Set it to `true` only while you add more accounts.
 - Serve the API over TLS (reverse proxy or Tailscale) whenever it leaves a trusted network.

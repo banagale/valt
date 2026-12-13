@@ -9,23 +9,21 @@ import bcrypt
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from jose import JWTError
 from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from valt.server.config import get_settings
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import (
     COOKIE_NAME,
     CurrentUser,
+    InvalidSession,
     create_access_token,
-    decode_access_token,
+    resolve_session,
 )
-from valt.server.models import ApiKey, Tenant, User
-from valt.server.routers.auth import _set_session_cookie, _slugify, require_same_origin
-from valt.server.services.passwords import hash_password, password_problem, verify_password
-from valt.server.services.tenant import create_tenant
+from valt.server.models import ApiKey, Tenant
+from valt.server.routers.auth import _set_session_cookie, require_same_origin
+from valt.server.services import identity
 from valt.server.services.tenant_schema import validate_schema_name
 
 logger = logging.getLogger(__name__)
@@ -45,41 +43,18 @@ async def _get_optional_user(
     request: Request,
     db: AsyncSession,
 ) -> CurrentUser | None:
-    """Return the current user from cookie, or None if not authenticated."""
+    """Return the current user from cookie, or None if not authenticated.
+
+    Uses the same resolver as the API, so a revoked, expired or foreign
+    session, or an inactive user or tenant, never reaches a dashboard page.
+    """
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         return None
     try:
-        payload = decode_access_token(token)
-    except JWTError:
+        return await resolve_session(db, token)
+    except InvalidSession:
         return None
-
-    user_id = payload.get("sub")
-    tenant_id = payload.get("tenant_id")
-    if not user_id or not tenant_id:
-        return None
-
-    # Re-validate that the JWT's tenant_id still belongs to this user AND
-    # that both user and tenant are active. Without this re-check, sessions
-    # outlive tenant ownership changes / deactivations: a JWT issued before
-    # the tenant was disabled would continue to authorize dashboard actions
-    # against that tenant's data.
-    result = await db.execute(
-        select(User, Tenant)
-        .join(Tenant, Tenant.owner_id == User.id)
-        .where(
-            User.id == user_id,
-            User.is_active.is_(True),
-            Tenant.id == tenant_id,
-            Tenant.is_active.is_(True),
-        )
-    )
-    row = result.one_or_none()
-    if row is None:
-        return None
-    user, _tenant = row
-
-    return CurrentUser(user_id=user_id, tenant_id=tenant_id, email=user.email)
 
 
 def _login_redirect() -> RedirectResponse:
@@ -91,18 +66,31 @@ def _login_redirect() -> RedirectResponse:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, error: str | None = None) -> HTMLResponse:
-    """Render the login page."""
-    settings = get_settings()
+async def _login_page(
+    request: Request,
+    db: AsyncSession,
+    error: str | None = None,
+    status_code: int = 200,
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request,
         "cloud/login.html",
         {
             "error": error,
-            "enable_registration": settings.ENABLE_REGISTRATION,
+            "registration_open": await identity.registration_open(db),
         },
+        status_code=status_code,
     )
+
+
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(
+    request: Request,
+    error: str | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Render the login page."""
+    return await _login_page(request, db, error)
 
 
 @router.post("/login", response_class=HTMLResponse)
@@ -114,49 +102,20 @@ async def login_submit(
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle login form submission."""
-    result = await db.execute(select(User).where(User.email == email))
-    user = result.scalar_one_or_none()
+    user = await identity.authenticate(db, email, password)
 
-    if user is None or not verify_password(password, user.hashed_password):
-        logger.info("Failed login attempt for email=%s", email)
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "Invalid email or password.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=401,
-        )
+    if user is None:
+        logger.info("Failed dashboard login attempt")
+        return await _login_page(request, db, "Invalid email or password.", 401)
 
     if not user.is_active:
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "Account is deactivated.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=403,
-        )
+        return await _login_page(request, db, "Account is deactivated.", 403)
 
-    result = await db.execute(select(Tenant).where(Tenant.owner_id == user.id, Tenant.is_active.is_(True)))
-    tenant = result.scalar_one_or_none()
+    tenant = await identity.active_tenant(db, user)
     if tenant is None:
-        settings = get_settings()
-        return templates.TemplateResponse(
-            request,
-            "cloud/login.html",
-            {
-                "error": "No active tenant found for account.",
-                "enable_registration": settings.ENABLE_REGISTRATION,
-            },
-            status_code=500,
-        )
+        return await _login_page(request, db, "No active tenant found for account.", 500)
 
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)
     _set_session_cookie(response, token)
     logger.info("Dashboard login: user=%s", user.id)
@@ -169,10 +128,12 @@ async def login_submit(
 
 
 @router.get("/register", response_class=HTMLResponse)
-async def register_page(request: Request) -> HTMLResponse:
-    """Render the registration page."""
-    settings = get_settings()
-    if not settings.ENABLE_REGISTRATION:
+async def register_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Render the registration page, or redirect to login when registration is closed."""
+    if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
     return templates.TemplateResponse(
         request,
@@ -191,8 +152,7 @@ async def register_submit(
     db: AsyncSession = Depends(get_db),
 ) -> HTMLResponse:
     """Handle registration form submission."""
-    settings = get_settings()
-    if not settings.ENABLE_REGISTRATION:
+    if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
 
     def _error(msg: str) -> HTMLResponse:
@@ -203,30 +163,19 @@ async def register_submit(
             status_code=400,
         )
 
-    problem = password_problem(password)
-    if problem is not None:
-        return _error(problem)
-
     if password != confirm_password:
         return _error("Passwords do not match.")
 
-    result = await db.execute(select(User).where(User.email == email))
-    if result.scalar_one_or_none() is not None:
+    try:
+        user, tenant = await identity.register_user(db, email, password)
+    except identity.RegistrationClosed:
+        return RedirectResponse(url="/cloud/login", status_code=302)
+    except identity.EmailAlreadyRegistered:
         return _error("Email is already registered.")
+    except identity.InvalidRegistration as exc:
+        return _error(str(exc))
 
-    hashed = hash_password(password)
-    user = User(email=email, hashed_password=hashed)
-    db.add(user)
-    await db.flush()
-
-    slug = _slugify(email.split("@")[0])
-    slug = f"{slug}-{secrets.token_hex(4)}"
-    tenant = await create_tenant(db, user_id=user.id, name=email.split("@")[0], slug=slug)
-    await db.commit()
-
-    logger.info("Dashboard registration: user=%s tenant=%s", user.id, tenant.id)
-
-    token = create_access_token(user_id=user.id, tenant_id=tenant.id)
+    token = create_access_token(user_id=user.id, tenant_id=tenant.id, token_version=user.token_version)
     response = RedirectResponse(url="/cloud/settings", status_code=302)
     _set_session_cookie(response, token)
     return response

@@ -34,7 +34,9 @@ Dashboard sessions use an httponly cookie set on login. For API calls that requi
 Authorization: Bearer <jwt_token>
 ```
 
-JWT tokens expire after 24 hours by default (configurable via `JWT_TOKEN_EXPIRE_HOURS`).
+JWT tokens expire after 24 hours by default (configurable via `JWT_TOKEN_EXPIRE_HOURS`). Changing the account password ends every existing session, including the one that made the change; log in again for a new token.
+
+**Same-origin check.** API-key creation and revocation and account update and deletion change state. When such a request is authenticated by the session cookie, it must carry an `Origin` (or `Referer`) that is the server's own origin or is listed in `ALLOWED_ORIGINS`; otherwise it gets `403 CSRF validation failed`. A request authenticated by a Bearer JWT is not checked, because browsers never attach that header on their own. An invalid Bearer token is refused with `401`; it does not fall back to the cookie. An API key (`vlt_...`) is not a session and cannot call these routes.
 
 ---
 
@@ -58,7 +60,9 @@ Check server health. No authentication required.
 
 ### POST /api/v1/auth/register
 
-Create a new account. Requires `ENABLE_REGISTRATION=true` on the server.
+Create a new account. Registration is open until the first account exists; after that it needs `REGISTRATION_ENABLED=true` on the server.
+
+The email is validated and stored with the whole address lowercased, so an address that differs only by letter case is a duplicate.
 
 **Request body**
 ```json
@@ -82,7 +86,7 @@ Also sets an httponly session cookie.
 
 **Status codes**
 - `201` Created
-- `403` Registration disabled
+- `403` Registration closed (an account exists and `REGISTRATION_ENABLED` is not `true`)
 - `409` Email already registered
 
 ---
@@ -144,7 +148,7 @@ The `full_key` is only returned once at creation time. Store it securely.
 **Status codes**
 - `201` Created
 - `401` Not authenticated
-- `403` CSRF validation failed
+- `403` CSRF validation failed (cookie sessions only)
 
 ---
 
@@ -416,7 +420,7 @@ Update your email or password. Always requires `current_password` for verificati
 }
 ```
 
-Both `email` and `password` are optional. Include only the fields you want to change.
+Both `email` and `password` are optional. Include only the fields you want to change. The email is stored lowercased. A password change ends every session, this one included; no new token is returned.
 
 **Response 200** Same as GET /api/v1/account.
 
