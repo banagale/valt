@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
+from fastapi import FastAPI
 from httpx import AsyncClient
 from jose import jwt
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from valt.server.config import get_settings
+from valt.server.database import get_api_key_session_factory
 from valt.server.middleware.auth import _parse_api_key
 from valt.server.middleware.jwt_auth import create_access_token, decode_access_token
 
@@ -331,3 +334,18 @@ async def test_jwt_auth_rejects_tenant_not_owned_by_user() -> None:
 
     assert response.status_code == 403
     assert "Not authorized" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_api_key_auth_requires_active_tenant(app: FastAPI, client: AsyncClient) -> None:
+    session = AsyncMock(spec=AsyncSession)
+    session.__aenter__.return_value = session
+    session.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=None))
+    app.dependency_overrides[get_api_key_session_factory] = lambda: Mock(return_value=session)
+
+    response = await client.get("/api/v1/sync/status", headers={"Authorization": "Bearer vlt_example_secret"})
+
+    assert response.status_code == 401
+    sql = str(session.execute.await_args.args[0])
+    assert "tenants.id = api_keys.tenant_id AND tenants.is_active IS true" in sql
+    session.commit.assert_not_awaited()

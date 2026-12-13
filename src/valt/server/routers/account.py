@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, EmailStr
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from valt.server.database import get_db
 from valt.server.middleware.jwt_auth import CurrentUser, get_current_user
-from valt.server.models import DeletedTenant, Tenant, User
+from valt.server.models import ApiKey, DeletedTenant, Tenant, User
 from valt.server.routers.auth import require_same_origin
 from valt.server.schemas import NewPassword
 from valt.server.services.passwords import hash_password, verify_password
@@ -170,33 +170,37 @@ async def delete_account(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> DeleteAccountResponse:
-    """Request account deletion. Schedules purge 30 days from now."""
-    result = await db.execute(select(Tenant).where(Tenant.id == current_user.tenant_id))
-    tenant = result.scalar_one_or_none()
-    if tenant is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    """Deactivate the account and record the deletion request for operator purge."""
+    user_id = current_user.user_id
+    result = await db.execute(select(User.id).where(User.id == user_id, User.is_active.is_(True)).with_for_update())
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
 
-    now = datetime.now(UTC)
-    purge_due = now + timedelta(days=30)
-
-    deletion_record = DeletedTenant(
-        original_tenant_id=tenant.id,
-        slug=tenant.slug,
-        owner_id=current_user.user_id,
-        deletion_requested_at=now,
-        purge_due_at=purge_due,
+    await db.execute(update(User).where(User.id == user_id).values(is_active=False))
+    result = await db.execute(
+        update(Tenant).where(Tenant.owner_id == user_id).values(is_active=False).returning(Tenant.id, Tenant.slug)
     )
-    db.add(deletion_record)
+    tenants = result.all()
+    tenant_ids = [tenant.id for tenant in tenants]
+    await db.execute(update(ApiKey).where(ApiKey.tenant_id.in_(tenant_ids)).values(is_active=False))
+
+    # Start a fresh grace period even if there are requests from before deactivation was implemented.
+    await db.execute(
+        delete(DeletedTenant).where(DeletedTenant.original_tenant_id.in_(tenant_ids), DeletedTenant.purged_at.is_(None))
+    )
+    now = datetime.now(UTC)
+    db.add_all(
+        [
+            DeletedTenant(original_tenant_id=tenant.id, slug=tenant.slug, owner_id=user_id, deletion_requested_at=now)
+            for tenant in tenants
+        ]
+    )
     await db.commit()
 
-    logger.info(
-        "Account deletion requested: user=%s tenant=%s purge_due=%s",
-        current_user.user_id,
-        tenant.id,
-        purge_due.isoformat(),
+    logger.info("Account deactivated: user=%s tenants=%d", user_id, len(tenants))
+    return DeleteAccountResponse(
+        message="Account deactivated. Its data is permanently deleted after the operator's grace period."
     )
-
-    return DeleteAccountResponse(message="Account scheduled for deletion")
 
 
 # ---------------------------------------------------------------------------

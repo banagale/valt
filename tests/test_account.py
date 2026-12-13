@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import bcrypt
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from tests.conftest import create_test_app
 from valt.server.database import get_db
@@ -84,3 +85,50 @@ async def test_export_tenant_has_name_and_slug_only() -> None:
         resp = await ac.get("/api/v1/account/export")
     assert resp.status_code == 200, resp.text
     assert resp.json()["account"]["tenant"] == EXPECTED_TENANT
+
+
+@pytest.mark.asyncio
+async def test_delete_account_deactivates_all_tenants_in_one_commit(app: FastAPI, client: AsyncClient) -> None:
+    session = AsyncMock(spec=AsyncSession)
+    tenants = [Mock(id="tenant-1", slug="example-one"), Mock(id="tenant-2", slug="example-two")]
+    session.execute.side_effect = [
+        Mock(scalar_one_or_none=Mock(return_value="user-1")),
+        Mock(),
+        Mock(all=Mock(return_value=tenants)),
+        Mock(),
+        Mock(),
+        Mock(scalar_one_or_none=Mock(return_value=None)),
+    ]
+
+    async def get_session() -> AsyncSession:
+        return session
+
+    async def get_user() -> CurrentUser:
+        return CurrentUser(user_id="user-1", tenant_id="tenant-1", email="user@example.test")
+
+    app.dependency_overrides[get_db] = get_session
+    app.dependency_overrides[get_current_user] = get_user
+
+    forbidden = await client.delete("/api/v1/account", headers={"Origin": "https://example.com"})
+    assert forbidden.status_code == 403
+    session.execute.assert_not_awaited()
+
+    response = await client.delete("/api/v1/account", headers=ORIGIN)
+    assert response.status_code == 200
+    assert response.json()["message"].startswith("Account deactivated.")
+    statements = [call.args[0] for call in session.execute.await_args_list]
+    assert "FOR UPDATE" in str(statements[0])
+    for statement, table in zip(statements[1:4], ("users", "tenants", "api_keys"), strict=True):
+        assert str(statement).startswith(f"UPDATE {table} SET is_active=")
+        assert statement.compile().params["is_active"] is False
+    assert statements[3].compile().params["tenant_id_1"] == ["tenant-1", "tenant-2"]
+    records = session.add_all.call_args.args[0]
+    assert [(record.original_tenant_id, record.owner_id) for record in records] == [
+        ("tenant-1", "user-1"),
+        ("tenant-2", "user-1"),
+    ]
+
+    repeat = await client.delete("/api/v1/account", headers=ORIGIN)
+    assert repeat.status_code == 401
+    session.add_all.assert_called_once()
+    session.commit.assert_awaited_once()

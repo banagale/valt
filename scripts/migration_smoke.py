@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 
 import asyncpg
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -165,7 +167,8 @@ async def seed_003(conn: asyncpg.Connection) -> None:
 
 
 async def assert_retired_state_absent(conn: asyncpg.Connection, registered: tuple[str, ...]) -> None:
-    check(await version(conn) == "004", "alembic_version is 004")
+    head = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini"))).get_current_head()
+    check(await version(conn) == head, f"alembic_version is {head}")
     for table in RETIRED_TABLES:
         check(not await table_exists(conn, f"public.{table}"), f"table {table} dropped")
     check(not await table_exists(conn, "public.ix_devices_device_id"), "index ix_devices_device_id dropped")
