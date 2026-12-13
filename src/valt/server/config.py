@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import PositiveInt
 from pydantic_settings import BaseSettings
 
 
@@ -21,6 +22,10 @@ class Settings(BaseSettings):
     SESSION_COOKIE_SECURE: bool = True
     SENTRY_DSN: str = ""
     ERROR_MONITORING_ENABLED: bool = False
+    SYNC_MAX_REQUEST_BYTES: PositiveInt = 10_485_760
+    SYNC_MAX_BATCH_SIZE: PositiveInt = 1_000
+    SYNC_MAX_CONTENT_BYTES: PositiveInt = 1_048_576
+    SYNC_MAX_METADATA_BYTES: PositiveInt = 65_536
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

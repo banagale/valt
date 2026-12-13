@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from valt.server.config import Settings
 from valt.server.schemas import RegisterRequest, SyncEntryIn, SyncPushRequest
 
 # ---------------------------------------------------------------------------
@@ -114,6 +115,38 @@ def test_sync_push_request_accepts_idempotency_key() -> None:
     """SyncPushRequest accepts an idempotency_key string."""
     req = SyncPushRequest(entries=[], idempotency_key="my-key-abc123")
     assert req.idempotency_key == "my-key-abc123"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("producer", "example\x00"),
+        ("kind", "note\x00"),
+        ("source_id", "entry-1\x00"),
+        ("content", "hello\x00"),
+        ("metadata", {"items": [{"example\x00": "value"}]}),
+        ("metadata", {"items": [{"example": ["value\x00"]}]}),
+    ],
+)
+def test_sync_entry_rejects_nul(field: str, value: object) -> None:
+    entry = {"producer": "example", "kind": "note", "source_id": "entry-1", "content": ""}
+    with pytest.raises(ValidationError, match="U\\+0000") as exc:
+        SyncEntryIn.model_validate({**entry, field: value})
+    assert exc.value.errors()[0]["loc"] == (field,)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["SYNC_MAX_REQUEST_BYTES", "SYNC_MAX_BATCH_SIZE", "SYNC_MAX_CONTENT_BYTES", "SYNC_MAX_METADATA_BYTES"],
+)
+def test_sync_limit_reads_positive_env_values(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
+    for value in (1, 20_000_000):
+        monkeypatch.setenv(key, str(value))
+        assert getattr(Settings(), key) == value
+    for value in (0, -1):
+        monkeypatch.setenv(key, str(value))
+        with pytest.raises(ValidationError, match=key):
+            Settings()
 
 
 # ---------------------------------------------------------------------------

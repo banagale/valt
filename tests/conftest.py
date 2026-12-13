@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
@@ -124,6 +125,18 @@ def create_test_app() -> FastAPI:
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     return app
+
+
+@pytest.fixture
+def set_sync_limits(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Set sync limits through the environment for the current test."""
+
+    def set_limits(**limits: int) -> None:
+        for name, value in limits.items():
+            monkeypatch.setenv(name, str(value))
+        get_settings.cache_clear()
+
+    return set_limits
 
 
 @pytest.fixture
