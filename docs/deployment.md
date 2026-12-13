@@ -754,8 +754,15 @@ docker compose exec db psql -U valt valt \
 
 **Client needs full resync**
 
-On the client, reset the cursor to zero:
+On the client, pull every page from cursor zero:
 
 ```bash
-valt pull --cursor 0 --out entries.json
+valt pull --all --cursor 0 --out entries.json
 ```
+
+`--all` follows `has_more` until the server has returned everything and writes
+one JSON array in pull order (tombstones included, with `is_deleted: true`).
+Apply the entries in that order: a later entry for the same
+`(producer, source_id)` supersedes an earlier one. If any page fails, the
+command exits `1` and writes nothing. SDK clients use `client.sync.iter_pull()`
+and persist each page's `next_cursor` only after applying that page.

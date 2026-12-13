@@ -86,15 +86,17 @@ valt push --file entries.jsonl
 ### valt pull
 
 ```
-valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
+valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--all] [--out PATH] [--json-output]
 ```
 
-Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (1–1000, default 100). Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
+Prints entries with `change_seq` greater than `--cursor` (default 0) as a JSON array, up to `--limit` (1–1000, default 100). `--all` follows `has_more` through every page, `--limit` entries per request, and prints all entries as one array in pull order; a later entry for the same `(producer, source_id)` supersedes an earlier one. If any page fails, it exits `1` and writes nothing. Tombstones are included with `is_deleted: true`. The next cursor and `has_more` go to stderr, so stdout stays valid JSON; `--json-output` (alias `--json`) instead prints one object, `{"entries": [...], "next_cursor": N, "has_more": false}`, which is easier to script. `--out` writes the output to a file.
 
 The cursor is the tenant-wide `change_seq`, so it has gaps when you filter by producer or kind; always continue from the `next_cursor` the server returned.
 
 ```bash
 valt pull --producer example --cursor 0 --limit 500 --out entries.json
+# Full resync: every entry, across as many pages as it takes
+valt pull --all --cursor 0 --out entries.json
 # Incremental: fetch only what changed since the cursor a previous pull returned
 valt pull --producer example --cursor 42 --json > changes.json   # read .next_cursor for the next run
 ```
