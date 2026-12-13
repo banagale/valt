@@ -1,144 +1,104 @@
 # Valt: Design Specification
 
-**Date:** 2026-04-02
-**Status:** Draft, revision 2 (post external review)
-
-> **Status:** this is the design document. Where it differs from the code, the code and `docs/api-reference.md` win. Not implemented yet: gzip request bodies, tombstone purge jobs, a database check in the health endpoint, structured JSON logging, and Sentry release tagging.
+This document explains how Valt is built and why. It describes shipped behavior; anything not built yet is marked **Not implemented**. Where it differs from the code, the code and [the API reference](api-reference.md) win.
 
 ---
 
 ## 1. What is Valt?
 
-Valt is a self-hostable cloud sync platform for CLI tools. Any developer who builds a CLI tool that stores data locally (SQLite, JSON, config files) can use Valt to add cloud sync: push data up, pull it down on another machine, search across it.
+Valt is a self-hostable sync server for command-line tools. A tool that keeps data locally (SQLite, JSON, config files) can use Valt to push its records up, pull them down on another machine, and search across them.
 
-Its first client is the bloon task management CLI. But the platform is generic. The API does not know or care what kind of data is being synced.
+The platform is generic. The API does not know or care what kind of data is being synced: every record is an opaque text `content` plus a tool-chosen `producer`, `kind` and `source_id`.
 
-**Deployment model:** self-hosted with Docker Compose. Nothing is metered or billed: there are no quotas or usage counters.
+**Deployment model:** self-hosted with Docker Compose, or run from a source checkout. Nothing is metered or billed: there are no plans, quotas or usage counters.
 
 ---
 
 ## 2. Architecture
 
 ### Stack
-- Python 3.13+, FastAPI, SQLAlchemy async, PostgreSQL 18
-- Alembic for migrations
-- Jinja2 + htmx + Bootstrap 5 for dashboard
-- Docker Compose for deployment
-- uv for package management
+- Python 3.13+, FastAPI, SQLAlchemy async (asyncpg), PostgreSQL 18
+- Alembic for migrations of the shared schema
+- Jinja2 + htmx + Bootstrap 5 for the dashboard, served from vendored copies
+- PyJWT for session tokens, bcrypt for passwords and API key secrets
+- Docker Compose for deployment, uv for package management
 
 ### Multi-tenancy
-Each tenant (one per user account) gets a dedicated PostgreSQL schema (`tenant_{slug}`). This provides hard data isolation without separate databases.
+Each account owns one tenant, and each tenant gets a dedicated PostgreSQL schema. New tenants use `t_<tenant uuid hex>`, which always fits PostgreSQL's 63-character identifier limit; tenants created by earlier versions keep their stored `tenant_<slug>` name. This gives hard data isolation without separate databases.
 
-The tenant schema contains a single generic table: **entries**. This is the core data model.
+The tenant schema contains a single generic table, **entries**, created at registration together with its sequence, indexes and full-text trigger.
 
-### Entry Model (the universal sync unit)
+### Entry model (the universal sync unit)
 ```
 entries
-  id              UUID PK
-  change_seq      BIGINT NOT NULL        -- server-assigned monotonic sequence (sync cursor)
-  producer        VARCHAR(100) NOT NULL   -- tool namespace: "bloon", "contextify", "calendar"
-  kind            VARCHAR(100) NOT NULL   -- record type within producer: "task", "config"
+  id              TEXT PK (UUID)           -- server-assigned
+  change_seq      BIGINT NOT NULL          -- server-assigned monotonic sequence (sync cursor)
+  producer        VARCHAR(100) NOT NULL    -- tool namespace
+  kind            VARCHAR(100) NOT NULL    -- record type within producer: "task", "config"
   source_id       VARCHAR(255) NOT NULL    -- client-side unique ID for idempotent push
-  schema_version  INTEGER DEFAULT 1       -- client content schema version (for evolution)
-  content_hash    VARCHAR(64) NOT NULL    -- SHA-256 for dedup
-  content         TEXT NOT NULL            -- the data (JSON). TEXT only for v1.
-  metadata        JSONB                    -- tool-specific fields (indexed, filterable)
-  version         INTEGER DEFAULT 1        -- entry version (incremented on update)
+  schema_version  INTEGER DEFAULT 1        -- client content schema version
+  content_hash    VARCHAR(64) NOT NULL     -- SHA-256 of content, for change detection
+  content         TEXT NOT NULL            -- the data, as text
+  metadata        JSONB                    -- tool-specific fields, returned as sent
+  version         INTEGER DEFAULT 1        -- incremented on every update
   is_deleted      BOOLEAN DEFAULT FALSE
   created_at      TIMESTAMPTZ
   updated_at      TIMESTAMPTZ
   deleted_at      TIMESTAMPTZ
-  search_vector   TSVECTOR                -- FTS, auto-maintained via trigger
+  search_vector   TSVECTOR                 -- full-text index of content, kept by a trigger
 ```
 
 **Indexes:**
-- `UNIQUE(producer, source_id)` -- idempotent push, namespaced per tool
-- `INDEX(change_seq)` -- sync cursor queries
-- `INDEX(producer, kind)` -- filtered pulls
-- `INDEX(is_deleted, change_seq)` -- tombstone visibility window
-- GIN index on `search_vector` -- FTS
+- `UNIQUE(producer, source_id)`: idempotent push, namespaced per tool
+- `INDEX(change_seq)`: sync cursor queries
+- `INDEX(producer, kind)`: filtered pulls
+- `INDEX(is_deleted, change_seq)`: live and tombstone scans
+- GIN index on `search_vector`: full-text search
 
 **Key design decisions:**
-- `producer` separates tool namespaces so bloon task "pd-42" and calendar event "42" never collide in a multi-tool tenant.
-- `source_id` is NOT NULL. All synced records must have a client-assigned unique ID. This ensures the `UNIQUE(producer, source_id)` constraint is enforceable (PostgreSQL allows multiple NULLs in unique constraints, which would break idempotency).
-- `change_seq` is a server-assigned monotonic BIGINT. **Write serialization per tenant** (via PostgreSQL advisory lock) ensures sequence values are assigned in commit order. See "Write Serialization" below.
-- `schema_version` lets clients declare their content format version, enabling forward-compatible content evolution without server-side migrations.
-- `content` is TEXT (JSON-serializable data only for v1). Binary payloads would need base64 encoding. Revisit if file sync is needed.
-- Tombstones (`is_deleted=true`) remain visible in the change feed so all active clients can observe deletes. A retention window after which they are hard-purged is designed but not implemented.
+- `producer` separates tool namespaces, so two tools that both use `source_id` "42" never collide in one tenant.
+- `source_id` is NOT NULL. PostgreSQL allows multiple NULLs in a unique constraint, which would break `UNIQUE(producer, source_id)` and with it idempotent push.
+- `change_seq` is a server-assigned monotonic BIGINT. Writes are serialized per tenant (see below), so sequence values become visible in order.
+- `schema_version` lets clients declare their content format version. The server stores it and never validates content structure.
+- `content` is text. Binary payloads need encoding (for example base64).
+- `metadata` is stored and returned but not indexed or filterable through the API.
+- Tombstones (`is_deleted=true`) stay in the change feed so every client can observe deletes. **Not implemented:** a tombstone retention window and purge. Tombstones are kept until the account is purged.
 
-### Write Serialization
+### Write serialization
 
-**Problem:** PostgreSQL sequences are not commit-ordered. Transaction A can obtain seq=10, transaction B can obtain seq=11 and commit first. A client pulling with cursor > 11 would never see seq=10 when A eventually commits.
+PostgreSQL sequences are not commit-ordered: transaction A can take seq 10, transaction B seq 11, and B can commit first. A client that pulled after B would advance its cursor past 10 and never see A's write.
 
-**Solution for v1:** Serialize all writes per tenant using PostgreSQL advisory locks. **Every code path that mutates entries and affects the sync feed** (push, delete, admin operations) must acquire `pg_advisory_xact_lock(tenant_id_hash)` at the start of the transaction. This ensures only one write transaction per tenant runs at a time, making sequence assignment effectively commit-ordered.
+Valt avoids this by taking `pg_advisory_xact_lock(<hash of tenant id>)` at the start of every push transaction, before reading idempotency records or existing entries. Only one push per tenant runs at a time, so sequence assignment follows commit order. The lock is released when the transaction ends. For the target workload (one owner per tenant, a few machines) the cost is negligible. Higher write concurrency would need a commit-ordered change log instead.
 
-**Performance impact:** Negligible for v1's target workload (single user, sequential edits, low concurrency). Advisory locks are lightweight and released automatically at transaction end. If high-concurrency multi-user writes are needed in v2, replace with a commit-safe change log/outbox pattern.
+### Shared schema (public)
 
-```python
-# In push handler:
-async with db.begin():
-    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_id)"), {"lock_id": tenant_lock_hash})
-    # All entry inserts/updates happen here
-    # change_seq assigned from sequence
-    # Transaction commits, lock releases
-```
+- **users**: email (stored lowercased), hashed_password, is_active, is_verified, token_version
+- **tenants**: name, slug, schema_name, owner_id, is_active
+- **deleted_tenants**: account deletion requests and their purge status
+- **api_keys**: key_id, key_hash (bcrypt), tenant_id, name, last_used_at, is_active
+- **sync_idempotency**: (tenant_id, key_id, idempotency_key) with the request hash and stored response, for push replay
+- **audit_log**: tenant_id, user_id, action, details. The table exists and account purge clears it; **not implemented:** nothing writes audit events yet.
 
-### Public Schema Models (shared across tenants)
-Extracted from Contextify Cloud with Valt-specific branding:
-
-- **users** - email, hashed_password, is_active, is_verified
-- **tenants** - name, slug, schema_name, owner_id, is_active
-- **deleted_tenants** - account deletion requests and purge status
-- **api_keys** - key_id, key_hash (bcrypt), tenant_id, name, last_used_at
-- **sync_idempotency** - (tenant_id, key_id, idempotency_key) for push dedup
-- **audit_log** - tenant_id, user_id, action, details
-
-**Deferred to v2:** invitations, CLI login authorizations (RFC 8628), team members/roles
+`is_verified` is always false: **not implemented:** email verification.
 
 ---
 
-## 3. API Surface
+## 3. API surface
 
-### Sync (API key auth)
-```
-POST /api/v1/sync/push
-  - Accepts array of entries (producer, kind, source_id, content, metadata, schema_version)
-  - Identifies entries by (producer, source_id)
-  - Server assigns change_seq on insert/update
-  - All-or-nothing batch: entire push succeeds or fails atomically.
-    If any entry fails validation (size limit, missing fields), the entire batch is rejected.
-  - Duplicate (producer, source_id) within a single batch: rejected as invalid (400).
-  - Existing live entries are overwritten when content, kind, metadata, or
-    schema_version changes. version and change_seq advance.
-  - Identical live entries and repeated tombstones are skipped.
-  - A soft delete stores the incoming kind and advances change_seq so the
-    tombstone appears in the pull feed.
-  - Returns {created: N, updated: N, skipped: N, deleted: N}
-  - Accepts uncompressed JSON. See the push limits below.
+The [API reference](api-reference.md) documents every endpoint, status code and limit. In summary:
 
-GET  /api/v1/sync/pull?cursor=<change_seq>&producers=<csv>&kinds=<csv>&limit=100
-  - Cursor is change_seq (BIGINT), not a timestamp
-  - Returns entries where change_seq > cursor, ordered by change_seq ASC
-  - Includes tombstones (is_deleted=true) so clients can observe deletes
-  - Filter by producer(s) and/or kind(s)
-  - Returns {entries: [...], next_cursor: <change_seq>, has_more: bool}
-  - If zero rows returned: next_cursor equals the caller's cursor (unchanged)
-  - Clients must store and advance cursor locally after successful processing
+| Area | Routes | Credential |
+|---|---|---|
+| Sync | `POST /api/v1/sync/push`, `GET /api/v1/sync/pull`, `GET /api/v1/sync/status` | API key |
+| Search | `GET /api/v1/search` | API key |
+| Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login` | None |
+| API keys | `POST`, `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{id}` | Session token |
+| Account | `GET`, `PATCH`, `DELETE /api/v1/account`, `GET /api/v1/account/export` | Session token |
+| Health | `GET /api/v1/health` | None |
 
-GET  /api/v1/sync/status
-  - Total entries and entry counts by producer and kind
-  - Highest change_seq (for "am I up to date?" checks)
-```
+### Sync contract
 
-### Sync Contract Details
-
-**Ordering guarantee:** `change_seq` is assigned by a PostgreSQL SEQUENCE at INSERT/UPDATE time. It is strictly monotonic within a tenant schema. Clients can rely on "all changes with seq > my_cursor" being complete and ordered.
-
-**Conflict resolution (v1).** Last-write-wins by server receive order. When a push updates an existing entry, the server stores the incoming content, kind, metadata and schema version and increments version and change_seq. A kind change is visible in pulls for the new kind.
-
-**Tombstone retention:** Deleted entries remain in the change feed (is_deleted=true) for the tenant's retention period. After that, a background job hard-purges them. Clients that haven't synced within the retention window must do a full resync (cursor=0).
-
-**Batch atomicity.** Push rejects an invalid batch before writing entries. Invalid decoded fields and batch or entry size violations return `422`. Decoded strings cannot contain U+0000, including metadata keys and string values and the idempotency key. A raw body over its limit returns `413` before JSON parsing. Duplicate identities in a batch return `400`. An idempotency key can replay the original response for an identical request.
+**Push.** A batch is validated as a whole before anything is written: invalid fields, U+0000 in any decoded string, and batch, content or metadata size violations return `422`; a raw body over its limit returns `413` before JSON parsing; a duplicate `(producer, source_id)` within one batch returns `400`. A valid batch is applied in one transaction. An existing live entry is updated when its content, kind, metadata or schema version differs, and skipped when all match. A soft delete stores the incoming kind and advances `change_seq` so the tombstone reaches the pull feed; a repeated tombstone is skipped; a live push resurrects a tombstone. The response counts `created`, `updated`, `skipped` and `deleted`. An optional `idempotency_key` replays the stored response for an identical retry and returns `409` for a different body.
 
 | Push setting | Default | Measured size |
 |--------------|---------|---------------|
@@ -147,258 +107,114 @@ GET  /api/v1/sync/status
 | `SYNC_MAX_CONTENT_BYTES` | 1,048,576 (1 MiB) | UTF-8 bytes of decoded content per entry |
 | `SYNC_MAX_METADATA_BYTES` | 65,536 (64 KiB) | UTF-8 bytes of compact JSON metadata per entry, without forced ASCII escaping. Null counts as zero bytes. |
 
-### Search (API key auth)
-```
-GET  /api/v1/search?q=<query>&kinds=<filter>&limit=50
-  - PostgreSQL FTS across entry content
-  - Filter by kind
-  - Returns matching entries with highlighted snippets
-```
+Push bodies are uncompressed JSON. **Not implemented:** gzip request bodies.
 
-### Auth (public)
-```
-POST /api/v1/auth/register    - email + password signup (until the first account exists, or while REGISTRATION_ENABLED=true)
-POST /api/v1/auth/login       - returns JWT (httponly cookie + response body)
-POST /api/v1/auth/api-keys    - create API key (JWT auth)
-GET  /api/v1/auth/api-keys    - list keys (JWT auth)
-DELETE /api/v1/auth/api-keys/{id} - revoke key (JWT auth)
-```
+**Pull.** Returns entries with `change_seq` greater than the cursor, ascending, tombstones included, filtered by producers and kinds, up to 1,000 per page, with `next_cursor` and `has_more`. With no rows, `next_cursor` equals the caller's cursor. Clients store the cursor and advance it only after processing a page. A kind change appears in pulls for the new kind.
 
-### Account (JWT auth)
-```
-GET    /api/v1/account        - profile info
-PATCH  /api/v1/account        - update profile (email, password)
-DELETE /api/v1/account        - deactivate the account and record its purge request
-GET    /api/v1/account/export - account and tenant metadata as JSON
-```
+**Ordering guarantee.** Within a tenant, "every change with `change_seq` above my cursor" is complete and ordered, because of write serialization.
 
-### Health
-```
-GET    /api/v1/health         - {"status": "ok", "version": "0.1.0"}
-```
-
-### Deferred to v2
-```
-RFC 8628 CLI login without manual key copy (endpoints not designed yet)
-GET  /api/v1/team/members     - Team management
-POST /api/v1/team/members
-GET  /api/v1/admin/stats      - Admin dashboard API
-GET  /api/v1/admin/audit-log
-PATCH /api/v1/admin/settings
-```
+**Conflict resolution.** Last write wins, by server receive order, not client timestamps. There is no merge and no conflict detection. If multi-writer conflict detection is needed later, it would take a base version on push and a `409` on mismatch; **not implemented**.
 
 ---
 
-## 4. Dashboard (Web UI)
+## 4. Dashboard
 
-Server-rendered Jinja2 + htmx + Bootstrap 5. Minimal for v1: just enough for account management and API key creation. Not a product differentiator, just table stakes.
+Server-rendered Jinja2 + htmx + Bootstrap 5 under `/cloud/`, just enough to manage an account. `GET /` redirects to the login page. The pages load only same-origin scripts and styles, with no inline script.
 
-**v1 pages:**
-- Login / Register
-- Settings: API key management (create, list, revoke), account info
-- Sync status: total entries, entry counts by producer/kind, highest change_seq
+- Login and register (register redirects to login once registration is closed)
+- Settings: account email, API key create, list and revoke
+- Sync status: live entry counts by producer and kind, highest `change_seq`
+- Sign out
 
-**Deferred to v2:** Team management, admin pages, audit log viewer, entry browser, search UI, CLI login authorization page.
+**Not implemented:** account editing and deletion in the dashboard (use the API), team management, admin pages, audit log viewer, entry browser, search UI.
 
 ---
 
-## 5. CLI Client
+## 5. CLI and SDK
 
-The `valt` CLI provides:
+The `valt` CLI is a thin layer over the Python client SDK (`valt.client`); see the [SDK design](sdk/design-client-sdk.md).
 
 ```
-valt init [--server URL] [--key KEY] - setup: server URL + API key
-valt push --file <path>       - push entries from a JSON/JSONL file
-valt pull --kind <kind> --out <path> - pull entries to file
-valt status                   - sync status
-valt search <query>           - search entries
+valt init [--server URL] [--key KEY]      save and validate the server URL and API key
+valt push --file PATH [--json-output]      push entries from a JSON array or JSONL file
+valt pull [--producer NAME] [--kind KIND] [--cursor N] [--limit N] [--out PATH] [--json-output]
+valt status [--json-output]                live entry counts and highest change_seq
+valt search QUERY [--producer NAME] [--kind KIND] [--limit N] [--json-output]
 ```
 
-API keys are created and revoked in the dashboard (`/cloud/settings`) or through the API; a `valt keys` command group is not implemented.
-
-The CLI is the reference client. Tool integrations (like bloon) use it as a library or call the API directly via httpx.
+API keys are created and revoked in the dashboard or through the API. **Not implemented:** a `valt keys` command and login from the CLI without copying a key.
 
 ---
 
 ## 6. Security
 
 ### Authentication
-- API key format: `vlt_<key_id(16hex)>_<secret(24hex)>` -- key_id for O(1) DB lookup, bcrypt hash of secret for verification
-- JWT for dashboard sessions: HS256 (fixed), httponly cookie, Secure flag, SameSite=Lax
-- JWT expiry: configurable (default 24h), no refresh tokens in v1
-- Password hashing: bcrypt with work factor 12
+- API keys: `vlt_<key_id (16 hex)>_<secret (24 hex)>`. The key_id gives an indexed lookup; the secret is verified against a bcrypt hash (12 rounds) off the event loop. Keys of a deactivated tenant are refused.
+- Session tokens: HS256 JWTs signed with `API_SECRET_KEY`, carrying user, tenant, `token_version` and expiry (default 24 hours, no refresh tokens). Sent as a Bearer header or the `valt_session` cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` unless disabled).
+- The server refuses to start when `API_SECRET_KEY` is empty, shorter than 32 characters or a value that once shipped as a placeholder.
+- Passwords: 8 to 72 UTF-8 bytes, bcrypt with 12 rounds. Login runs one bcrypt check whether or not the email exists, so timing does not reveal accounts.
+- Registration is open until the first account exists, then closed unless `REGISTRATION_ENABLED=true`. A database lock serializes registrations so two first sign-ups cannot both succeed.
 
 ### Session security
-- CSRF protection: SameSite=Lax cookies + Origin header validation on state-changing requests authenticated by the session cookie (Bearer-JWT requests are exempt; browsers never send that header on their own)
-- Session revocation: every JWT carries the user's `token_version`; a password change increments it, which ends every existing session (the caller's included)
-- Cookie attributes: `HttpOnly`, `Secure` (in production), `SameSite=Lax`, `Path=/`
+- CSRF: cookie-authenticated state changes and every dashboard form submission must carry an `Origin` (or `Referer`) equal to the request's own origin or listed in `ALLOWED_ORIGINS`. Bearer-JWT requests are exempt because browsers never add that header on their own.
+- Revocation: a password change increments `token_version`, ending every existing session, the caller's included. Account deletion deactivates the user, which also ends them. **Not implemented:** revoking a single session, or a server-side logout.
 
 ### Data isolation
-- Schema-per-tenant PostgreSQL isolation (no cross-tenant queries possible)
-- All tenant-scoped queries use explicit schema prefix, never `search_path`
-- v1 is single-user per tenant (owner only, no RBAC beyond that)
+- Schema-per-tenant isolation. Tenant queries name the schema explicitly and never rely on `search_path`; schema names are validated before they are interpolated into SQL.
+- One owner per tenant; there are no roles.
 
-### API security
-- Rate limiting: auth endpoints (10/min), sync push (60/min), sync pull (120/min), search (30/min)
-- Configurable raw-body, batch, content, and metadata limits on sync push
-- CORS with configurable allowed origins
-- Security headers: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`
-- Docker: `no-new-privileges: true`
+### API and transport
+- Rate limits per client address: register 5/min, login 10/min, push 60/min, pull 120/min, search 30/min. In-memory, per server process.
+- Configurable raw-body, batch, content and metadata limits on push.
+- CORS limited to `ALLOWED_ORIGINS`.
+- Every response carries a strict Content-Security-Policy, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: strict-origin-when-cross-origin`; `Strict-Transport-Security` when the request arrived over HTTPS.
+- Forwarded headers are honoured only from addresses in `TRUSTED_PROXY_IPS` (empty by default).
+- The container runs as an unprivileged user with `no-new-privileges`.
 
 ### Account lifecycle
-- Deletion immediately deactivates the account, its tenants, and their API keys.
-- The operator purges deactivated tenants past the grace period and prunes expired sync idempotency records. Both commands default to 30 days.
-- The account export contains account and tenant metadata. Clients retrieve synced entries through the sync pull endpoint.
+- Deletion immediately deactivates the account, its tenants and their API keys, and records the request.
+- An operator command purges deactivated tenants past a grace period (default 30 days); another prunes old push idempotency records. The server does not schedule either.
+- The account export contains account and tenant metadata only. Clients retrieve synced entries through pull.
 
-### Security checklist (must complete before accepting real user data)
-- [ ] CSRF protection implemented and tested
-- [ ] JWT cookie attributes verified in production
-- [ ] Rate limiting tested under load
-- [ ] Password reset flow implemented (v1: manual via admin, v2: self-serve)
-- [ ] At-rest encryption position documented (rely on volume encryption for v1)
-- [ ] Backup encryption configured
-- [ ] Secret rotation procedure documented
+### Known gaps
+**Not implemented:** password reset (an operator resets a password in the database), email verification, multi-factor authentication, scoped or read-only API keys, encryption at rest beyond what the database volume provides.
 
 ---
 
-## 7. Deployment & Operations
+## 7. Deployment and operations
 
-### Docker Compose deployment
-```
-docker compose up -d
-```
-Runs api + postgres. Entrypoint runs `alembic upgrade head` then starts uvicorn.
+The [deployment guide](deployment.md) is the operator reference. Design points:
 
-### Production stack
-- Docker Compose on VPS or homeserver
-- SSL via reverse proxy (Caddy preferred for auto-TLS, nginx as alternative)
-- Tailscale for homeserver access
-- Sentry for error monitoring (opt-in via SENTRY_DSN)
-- Structured JSON logging in production (LOG_FORMAT=json)
-
-### Backups (CRITICAL)
-- **Automated PostgreSQL backups:** `pg_dump` via cron, daily at minimum
-- **Backup storage:** encrypted, off-site (S3 or similar). Not on the same volume as the DB.
-- **Backup verification:** weekly restore drill to a test instance (automated via script)
-- **Backup retention:** 30 days of daily snapshots, 12 months of monthly snapshots
-- Procedure: `pg_dump` piped through gzip and GPG; restore with `psql` (see docs/deployment.md)
-
-### Migration safety
-- All Alembic migrations must have both `upgrade()` and `downgrade()` functions
-- Migration preflight: `alembic check` in CI to verify model/migration sync
-- Rollback procedure: `alembic downgrade -1` documented and tested
-- Tenant schema migrations run per-schema in a loop; failure on one schema must not block others
-
-### Monitoring & Alerting
-- Health endpoint: `/api/v1/health` returns DB connectivity status
-- Disk space monitoring: alert at 80% usage
-- DB connection pool monitoring: log pool exhaustion events
-- Failed auth rate monitoring: alert on brute-force patterns
-- Sentry: error tracking with release tagging via deploy script
-
-### Recovery procedures (documented)
-- **Bad migration shipped:** rollback via `alembic downgrade`, restore from backup if data-destructive
-- **DB volume lost:** restore from latest backup, verify data integrity
-- **Compromised API key:** revoke via dashboard or direct DB update, rotate affected keys
-- **Full resync needed:** client sets cursor=0, pulls all entries
+- Docker Compose runs the API and PostgreSQL. The entrypoint runs `alembic upgrade head`, then uvicorn on port 8443 (plain HTTP). TLS terminates at a reverse proxy or Tailscale Serve.
+- The server is supported from a source checkout; the published wheel carries the client and CLI but not the migrations.
+- All state is in PostgreSQL; backups are `pg_dump` logical dumps.
+- Migrations manage the shared schema. A migration that changes tenant tables loops over every registered tenant schema inside the same transaction, validating each name first, so it applies to all tenants or none.
+- Every migration defines a downgrade. Downgrades of migrations that drop data restore structure only, and the email-lowercasing downgrade leaves addresses lowercased.
+- CI runs the tests, lint and formatting, and a migration smoke test against a real PostgreSQL that upgrades, downgrades and runs `alembic check`.
+- Logs are plain text on stdout. Sentry is optional and needs `sentry-sdk` installed separately.
+- **Not implemented:** a database check in the health endpoint, structured JSON logging, Sentry release tagging, tombstone purge.
 
 ---
 
-## 8. Design Decisions (Resolved)
+## 8. Design decisions
 
-1. **Content format:** TEXT only for v1 (JSON-serializable data). Binary payloads need base64 encoding. Revisit for file sync.
+1. **Content format.** Text only. Binary payloads need encoding.
+2. **Conflict resolution.** Last write wins by server receive order. No merge, no CRDTs.
+3. **Multi-tool tenants.** One account, one tenant, many tools. `producer` namespaces entries, and `UNIQUE(producer, source_id)` applies per tenant schema.
+4. **Sync cursor.** The server-assigned `change_seq`, not timestamps, which avoids clock skew and duplicate-timestamp problems.
+5. **Tombstones.** Kept in the change feed so clients that were offline can still observe deletes.
+6. **Content schema evolution.** Clients declare `schema_version` and handle compatibility themselves; the server stores it and does not inspect content.
+7. **One distribution.** The `valt` package holds the client SDK, the CLI and the server code. The client installs with only its own dependencies; the server's live in the `server` extra.
 
-2. **Conflict resolution:** Last-write-wins by server receive order (not client timestamps). Server assigns change_seq at write time. No merge, no CRDTs. Sufficient for bloon's single-user sequential-edit pattern. If multi-user conflict resolution is needed later, it belongs in v2 with explicit conflict detection (base_version on push, 409 on mismatch).
+## 9. Open questions
 
-3. **Multi-tool tenants:** One account, one tenant, multiple tools. The `producer` field namespaces entries so tools don't collide. `UNIQUE(producer, source_id)` per tenant schema.
-
-4. **Sync cursor:** Server-assigned monotonic `change_seq` BIGINT via PostgreSQL SEQUENCE. Not timestamps. Eliminates clock skew, duplicate-timestamp, and cross-timezone issues.
-
-5. **Tombstone lifecycle:** Deleted entries stay in the change feed for a retention window, after which a background job hard-purges them (not implemented yet). Clients that miss the window must full-resync (cursor=0).
-
-6. **Content schema evolution:** `schema_version` field on entries lets clients declare format version. Server stores it but does not validate content structure. Clients handle forward/backward compatibility.
-
-## 9. Open Questions (for v2)
-
-1. Should the platform offer webhooks (push notifications on new entries)?
-2. Should there be a bulk import endpoint for initial large-scale sync?
+1. Should the platform offer change notifications (webhooks or long polling) so clients need not poll?
+2. Should there be a bulk import path for a large first sync?
 3. At what tenant count does schema-per-tenant need reconsidering?
-4. Should the valt CLI be a separate PyPI package from the server?
+4. Should tombstones expire, and how should a client that falls behind the window learn it must resync?
 
 ---
 
-## 10. File Structure (v1)
+## 10. Source layout
 
-```
-valt/
-  src/valt/
-    __init__.py
-    cli.py                          # CLI entry point (valt push/pull/status/search/init)
-    server/
-      __init__.py
-      main.py                       # FastAPI app
-      config.py                     # Pydantic Settings
-      database.py                   # Async engine, sessions, Base
-      models.py                     # All SQLAlchemy models (public schema)
-      schemas.py                    # Pydantic request/response schemas
-      middleware/
-        __init__.py
-        auth.py                     # API key auth (split key_id/secret, bcrypt)
-        jwt_auth.py                 # JWT cookie session auth
-        rate_limit.py               # Per-endpoint rate limiting
-        logging.py                  # Structured logging with tenant context
-        request_id.py               # X-Request-ID header injection
-      routers/
-        __init__.py
-        health.py                   # /api/v1/health
-        auth.py                     # register, login, API key CRUD
-        sync.py                     # push, pull, status
-        search.py                   # full-text search
-        account.py                  # profile, update, delete, export
-        dashboard.py                # Web UI routes (login, settings, sync status)
-      services/
-        __init__.py
-        tenant.py                   # Provisioning, per-tenant schema creation
-        tenant_schema.py            # Schema resolution helper
-        audit.py                    # Audit log writer
-        maintenance.py              # Deleted tenant purge and idempotency cleanup
-      templates/
-        base.html
-        cloud/
-          login.html
-          register.html
-          settings.html             # API keys + account info
-          sync_status.html          # Entry counts by producer and kind
-        partials/
-          api_key_row.html
-      static/
-        dashboard.css
-  tests/
-    __init__.py
-    conftest.py                     # Fixtures: test DB, test client, test tenant
-    test_auth.py
-    test_sync.py
-    test_search.py
-    test_tenant.py
-    test_cli.py
-  alembic/
-    env.py
-    versions/
-      001_initial_public_schema.py
-      002_tenant_schema_template.py  # entries table + change_seq sequence
-  alembic.ini
-  docs/
-    design-spec.md                  # This file
-  scripts/
-    migration_smoke.py              # Seeded upgrade/downgrade proof for migrations
-  Dockerfile
-  docker-compose.yml
-  entrypoint.sh
-  pyproject.toml
-  .env.example
-  .gitignore
-  .dockerignore
-  README.md
-  AGENTS.md
-  CLAUDE.md -> AGENTS.md
-```
+The directory overview in [AGENTS.md](../AGENTS.md#repository-layout) is the maintained map of the code.
