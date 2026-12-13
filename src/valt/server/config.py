@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     ENABLE_DOCS: bool = False
     ALLOWED_ORIGINS: str = "http://localhost:3000"
     LOG_LEVEL: str = "info"
-    LOG_FORMAT: str = "text"
     JWT_TOKEN_EXPIRE_HOURS: int = 24
     SESSION_COOKIE_SECURE: bool = True
     SENTRY_DSN: str = ""
