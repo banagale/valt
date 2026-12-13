@@ -148,8 +148,9 @@ def push(file_path: str, json_output: bool) -> None:
     Example line:
       {"producer": "example", "kind": "note", "source_id": "pd-1", "content": "hello"}
 
-    An entry whose producer + source_id already exists is updated when its
-    content, metadata or schema_version differs and skipped when all match.
+    An existing live entry with the same (producer, source_id) is updated
+    when its content, metadata, kind or schema_version changes and skipped
+    when all four match.
     """
     path = Path(file_path)
     raw = path.read_text()

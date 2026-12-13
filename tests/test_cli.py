@@ -66,6 +66,9 @@ def test_push_help() -> None:
     result = runner.invoke(cli, ["push", "--help"])
     assert result.exit_code == 0
     assert "--file" in result.output
+    help_text = " ".join(result.output.split())
+    assert "same (producer, source_id) is updated" in help_text
+    assert "when its content, metadata, kind or schema_version changes" in help_text
 
 
 def test_pull_help() -> None:
