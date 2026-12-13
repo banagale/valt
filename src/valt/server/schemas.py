@@ -117,7 +117,7 @@ class SyncEntryOut(BaseModel):
     kind: str
     source_id: str
     content: str
-    metadata: dict | None = None
+    metadata: dict[str, object] | None = None
     schema_version: int
     version: int
     is_deleted: bool
@@ -151,7 +151,7 @@ class SearchResult(BaseModel):
     kind: str
     source_id: str
     content: str
-    metadata: dict | None = None
+    metadata: dict[str, object] | None = None
     headline: str
 
 

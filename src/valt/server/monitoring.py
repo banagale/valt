@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from importlib import import_module
 
 from valt.server.config import get_settings
 
@@ -16,8 +17,7 @@ def init_sentry() -> None:
         return
 
     try:
-        import sentry_sdk
-
+        sentry_sdk = import_module("sentry_sdk")
         sentry_sdk.init(
             dsn=settings.SENTRY_DSN,
             traces_sample_rate=0.1,

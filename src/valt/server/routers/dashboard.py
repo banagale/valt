@@ -7,7 +7,7 @@ from uuid import UUID
 
 import bcrypt
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, update
 from sqlalchemy import text as sa_text
@@ -100,7 +100,7 @@ async def login_submit(
     password: str = Form(...),
     _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
+) -> Response:
     """Handle login form submission."""
     user = await identity.authenticate(db, email, password)
 
@@ -131,7 +131,7 @@ async def login_submit(
 async def register_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
+) -> Response:
     """Render the registration page, or redirect to login when registration is closed."""
     if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
@@ -150,7 +150,7 @@ async def register_submit(
     confirm_password: str = Form(...),
     _csrf: None = Depends(require_same_origin),
     db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
+) -> Response:
     """Handle registration form submission."""
     if not await identity.registration_open(db):
         return RedirectResponse(url="/cloud/login", status_code=302)
@@ -206,7 +206,7 @@ async def logout(
 async def settings_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
+) -> Response:
     """Render the settings page (auth required)."""
     current_user = await _get_optional_user(request, db)
     if current_user is None:
@@ -354,7 +354,7 @@ async def revoke_api_key(
 async def sync_status_page(
     request: Request,
     db: AsyncSession = Depends(get_db),
-) -> HTMLResponse:
+) -> Response:
     """Render the sync status page (auth required)."""
     current_user = await _get_optional_user(request, db)
     if current_user is None:

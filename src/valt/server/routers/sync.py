@@ -367,7 +367,7 @@ async def sync_pull(
 
     # Build query with optional filters
     conditions = ["change_seq > :cursor"]
-    params: dict = {"cursor": cursor, "limit": limit + 1}
+    params: dict[str, int | list[str]] = {"cursor": cursor, "limit": limit + 1}
 
     if producers:
         producer_list = [p.strip() for p in producers.split(",") if p.strip()]
