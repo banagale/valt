@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -361,7 +362,7 @@ router.include_router(_push_router)
 # ---------------------------------------------------------------------------
 
 
-@router.get("/pull", response_model=SyncPullResponse)
+@router.get("/pull", response_model=SyncPullResponse, responses={409: {"description": "Cursor is ahead of the server"}})
 async def sync_pull(
     auth: AuthContext = Depends(get_api_key_auth),
     db: AsyncSession = Depends(get_db),
@@ -369,9 +370,17 @@ async def sync_pull(
     producers: str | None = Query(default=None, description="Comma-separated producer filter"),
     kinds: str | None = Query(default=None, description="Comma-separated kind filter"),
     limit: int = Query(default=100, ge=1, le=1000, description="Max entries to return"),
-) -> SyncPullResponse:
+) -> SyncPullResponse | JSONResponse:
     """Pull entries from the tenant's data store, ordered by change sequence."""
     schema = await get_tenant_schema(db, auth.tenant_id)
+
+    if cursor > 0:
+        result = await db.execute(text(f"SELECT COALESCE(MAX(change_seq), 0) FROM {schema}.entries"))
+        if cursor > result.scalar_one():
+            return JSONResponse(
+                status_code=409,
+                content={"error": "stale_cursor", "detail": "Cursor is ahead of the server"},
+            )
 
     # Build query with optional filters
     conditions = ["change_seq > :cursor"]

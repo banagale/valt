@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from time import sleep
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -17,8 +18,9 @@ from rich.table import Table
 from rich.text import Text
 
 from valt import __version__
-from valt.client import SyncEntry, Valt, ValtError
+from valt.client import PullResponse, SyncEntry, Valt, ValtError, ValtRateLimitError, ValtStaleCursorError
 from valt.client.config import default_config_path, save_config
+from valt.client.services.sync import SyncService
 
 console = Console()
 err_console = Console(stderr=True)
@@ -26,13 +28,15 @@ err_console = Console(stderr=True)
 # Match the server's query limits without importing server dependencies.
 MAX_PULL_LIMIT = 1000
 MAX_SEARCH_LIMIT = 200
+MAX_PULL_RETRIES = 5
+MAX_PULL_RETRY_WAIT = 30
 
 
-def _handle_error(exc: ValtError) -> None:
+def _handle_error(exc: ValtError, message_override: str | None = None) -> None:
     """Print a user-friendly error and exit."""
     message = Text()
     message.append("Error: ", style="bold red")
-    message.append(str(exc))
+    message.append(message_override if message_override is not None else str(exc))
     if exc.request_id:
         message.append(f" (request_id: {exc.request_id})")
     err_console.print(message)
@@ -233,6 +237,19 @@ def push(file_path: str, json_output: bool) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _pull_page_with_retry(
+    sync: SyncService, cursor: int, limit: int, producers: list[str] | None, kinds: list[str] | None
+) -> PullResponse:
+    for _ in range(MAX_PULL_RETRIES):
+        try:
+            return sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+        except ValtRateLimitError as exc:
+            if exc.retry_after is None or exc.retry_after > MAX_PULL_RETRY_WAIT or exc.retry_after < 1:
+                raise
+            sleep(exc.retry_after)
+    return sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
+
+
 @cli.command()
 @click.option("--producer", default=None, help="Filter by producer name.")
 @click.option("--kind", default=None, help="Filter by kind.")
@@ -294,14 +311,22 @@ def pull(
     try:
         with Valt.from_config() as client:
             if pull_all:
-                next_cursor, has_more = cursor, False
-                for page in client.sync.iter_pull(cursor=cursor, producers=producers, kinds=kinds, batch_size=limit):
+                next_cursor, has_more = cursor, True
+                while has_more:
+                    page = _pull_page_with_retry(client.sync, next_cursor, limit, producers, kinds)
+                    if page.has_more and page.next_cursor <= next_cursor:
+                        raise ValtError(f"Cursor did not advance: {page.next_cursor} <= {next_cursor}")
                     entries.extend(page.entries)
                     next_cursor, has_more = page.next_cursor, page.has_more
             else:
                 data = client.sync.pull(cursor=cursor, limit=limit, producers=producers, kinds=kinds)
                 entries = list(data.entries)
                 next_cursor, has_more = data.next_cursor, data.has_more
+    except ValtStaleCursorError as exc:
+        _handle_error(
+            exc, "cursor is ahead of the server (restored from backup?); resync with valt pull --all --cursor 0"
+        )
+        return
     except ValtError as exc:
         _handle_error(exc)
         return

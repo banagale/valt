@@ -33,7 +33,7 @@ class SyncService:
         payload: dict[str, object] = {
             "entries": [e.model_dump() if isinstance(e, Entry) else e for e in entries],
         }
-        if idempotency_key:
+        if idempotency_key is not None:
             payload["idempotency_key"] = idempotency_key
         resp = request(self._client, "POST", "/api/v1/sync/push", json=payload)
         return parse_response(resp, PushResponse)

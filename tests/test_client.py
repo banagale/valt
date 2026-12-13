@@ -23,6 +23,7 @@ from valt.client import (
     ValtRateLimitError,
     ValtResponseError,
     ValtServerError,
+    ValtStaleCursorError,
     ValtValidationError,
 )
 from valt.client.config import load_config, save_config
@@ -127,6 +128,14 @@ class TestTransport:
         client.request.return_value = self._mock_response(409, {"detail": "idempotency conflict"})
         with pytest.raises(ValtConflictError):
             sdk_request(client, "GET", "/test")
+
+    def test_409_with_stale_cursor_code_raises_stale_cursor(self) -> None:
+        client = MagicMock(spec=httpx.Client)
+        client.request.return_value = self._mock_response(409, {"error": "stale_cursor", "detail": "Cursor is ahead"})
+        with pytest.raises(ValtStaleCursorError) as exc_info:
+            sdk_request(client, "GET", "/api/v1/sync/pull")
+        assert exc_info.value.status_code == 409
+        assert exc_info.value.error_code == "stale_cursor"
 
     def test_422_raises_validation(self) -> None:
         client = MagicMock(spec=httpx.Client)
@@ -431,3 +440,32 @@ class TestModels:
 
         with pytest.raises(ValidationError):
             Entry(producer="", kind="task", source_id="1", content="x")
+
+
+def test_sdk_push_sends_empty_idempotency_key_for_server_validation() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert json.loads(req.content) == {"entries": [], "idempotency_key": ""}
+        return httpx.Response(422, json={"detail": [{"loc": ["body", "idempotency_key"], "msg": "Too short"}]})
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        pytest.raises(ValtValidationError) as exc_info,
+    ):
+        Valt(api_key="vlt_test", http_client=http).sync.push([], idempotency_key="")
+    assert exc_info.value.status_code == 422
+
+
+def test_sdk_pull_all_does_not_retry_rate_limits() -> None:
+    requests = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        return httpx.Response(429, headers={"Retry-After": "1"})
+
+    with (
+        httpx.Client(base_url="https://valt.example.com", transport=httpx.MockTransport(handler)) as http,
+        pytest.raises(ValtRateLimitError) as exc_info,
+    ):
+        Valt(api_key="vlt_test", http_client=http).sync.pull_all()
+    assert exc_info.value.retry_after == 1
+    assert len(requests) == 1

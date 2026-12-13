@@ -47,9 +47,9 @@ class ValtConflictError(ValtError):
 
 
 class ValtStaleCursorError(ValtError):
-    """Cursor is too old; tombstone window has passed.
+    """The server cannot resume a pull from this cursor.
 
-    Client must full-resync with ``cursor=0``.
+    Reconcile pending changes and rebuild the local replica from ``cursor=0``.
     """
 
 

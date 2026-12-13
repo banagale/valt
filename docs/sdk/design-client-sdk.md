@@ -150,7 +150,12 @@ API calls report failures through the `ValtError` hierarchy. A successful call r
 
 Exceptions provide `status_code` and `request_id` (from `X-Request-ID`) when available. For HTTP errors with a JSON object body, the exception also exposes that object as `body` and reads `error_code` from its `error` or `error_code` field, if present. Other body shapes still use the HTTP status to select the exception. The message formats FastAPI validation errors and identifies HTML responses that suggest a wrong server URL. `iter_pull` raises `ValtError` if the server returns `has_more` without advancing the cursor.
 
-`ValtStaleCursorError` is reserved: the server keeps every tombstone and never reports a stale cursor today. A client that catches it should restart from cursor 0.
+The server returns `409` with `stale_cursor` when the requested cursor is
+ahead of the tenant's highest stored change sequence. The SDK raises
+`ValtStaleCursorError`. Reconcile pending local changes and rebuild from cursor
+0. After a backup restore, replace all saved cursors, including filtered
+cursors, even if no exception is raised. See the
+[restore procedure](../deployment.md#restore).
 
 ---
 
