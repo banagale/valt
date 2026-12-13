@@ -197,4 +197,4 @@ Built by the team behind [Contextify](https://contextify.sh), we build tools tha
 
 ## License
 
-MIT. See [LICENSE](https://github.com/banagale/valt/blob/main/LICENSE).
+[Functional Source License 1.1, MIT future license](https://github.com/banagale/valt/blob/main/LICENSE.md) (FSL-1.1-MIT). You may use, modify and self-host Valt for any purpose except offering it, or a product built from it, as a competing commercial product or service. Each release becomes available under the MIT license two years after it is published.

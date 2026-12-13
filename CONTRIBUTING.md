@@ -9,6 +9,9 @@ Start with [AGENTS.md](AGENTS.md) for the architecture, design principles,
 development setup and checks. Report security issues as described in
 [SECURITY.md](SECURITY.md), not in a public issue.
 
+By contributing, you agree that your contribution is licensed under the
+project's [license](LICENSE.md), FSL-1.1-MIT.
+
 ## Keep the sync protocol generic
 
 Valt serves any tool. The `kind` field is an open string and tool-specific
