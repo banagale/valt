@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import click
 from rich.console import Console
@@ -51,6 +53,20 @@ def cli() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _is_plaintext_remote(server_url: str) -> bool:
+    """Return whether the URL uses plain HTTP to a remote host."""
+    parts = urlsplit(server_url)
+    if parts.scheme.lower() != "http":
+        return False
+    host = (parts.hostname or "").lower()
+    if host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
 @cli.command()
 @click.option("--server", "server_opt", default=None, help="Your Valt server URL (required; prompted if omitted).")
 @click.option("--key", "key_opt", default=None, help="API key. Prompted for (hidden input) when omitted.")
@@ -72,6 +88,11 @@ def init(server_opt: str | None, key_opt: str | None) -> None:
         raise click.UsageError("No input to prompt from: pass both --server and --key.") from None
     if not server_url.startswith(("http://", "https://")):
         raise click.BadParameter(f"{server_url!r} must start with http:// or https://", param_hint="--server")
+    if _is_plaintext_remote(server_url):
+        err_console.print(
+            "[yellow]Warning: this server URL uses plain http, so the API key and synced "
+            "data travel unencrypted. Use https for any server not on this machine.[/yellow]"
+        )
 
     console.print(f"\nValidating connection to [bold]{server_url}[/bold]...")
 
