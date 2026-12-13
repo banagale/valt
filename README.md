@@ -194,7 +194,7 @@ uv run alembic upgrade head
 uv run uvicorn valt.server.main:app --reload --port 8443
 ```
 
-Contributor conventions are in [AGENTS.md](https://github.com/banagale/valt/blob/main/AGENTS.md). Report security issues as described in [SECURITY.md](https://github.com/banagale/valt/blob/main/SECURITY.md).
+See [CONTRIBUTING.md](https://github.com/banagale/valt/blob/main/CONTRIBUTING.md) to contribute. Report security issues as described in [SECURITY.md](https://github.com/banagale/valt/blob/main/SECURITY.md).
 
 ## About
 

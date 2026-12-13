@@ -21,24 +21,14 @@ build/
 *.key
 *.gpg
 *.sql
-*.sql.gz
+*.sql.*
 *.dump
 backups/
 .backup-passphrase
 .coverage
 
-# Internal planning and agent tooling (kept locally, not published)
+# Agent tooling
 progress.md
 project-config.yaml
 .claude/
 .codex/
-docs/bloon-migration.md
-docs/validation-plan.md
-docs/platform-vision.md
-docs/sdk/research-*.md
-
-# Operator-specific deployment files (kept locally, not published)
-docker-compose.prod.yml
-scripts/deploy.sh
-scripts/backup.sh
-scripts/restore.sh
