@@ -11,8 +11,8 @@ Valt is a generic, self-hostable sync backend for CLI tools. It provides push/pu
 - **Stack:** Python 3.13+, FastAPI, PostgreSQL, Docker Compose, uv
 - **Sync protocol:** Cursor-based, idempotent, content-addressed push/pull
 - **Isolation:** Schema-per-tenant in PostgreSQL
-- **Auth:** API key (`vlt_<key_id>_<secret>`) for sync, JWT httponly cookie for dashboard
-- **Deployment:** Docker Compose on any host (a home server on a private network, or a VPS behind a reverse proxy)
+- **Auth:** API key (`vlt_<key_id>_<secret>`) for sync and search; a PyJWT session token, sent as a Bearer header or the `valt_session` httponly cookie, for the dashboard, API key management and account routes
+- **Deployment:** Docker Compose from a source checkout on any host (a home server on a private network, or a VPS behind a reverse proxy). The PyPI wheel carries the client and CLI, not the migrations.
 
 ## Design Principles
 
@@ -25,16 +25,23 @@ Valt is a generic, self-hostable sync backend for CLI tools. It provides push/pu
 ## Core API Surface
 
 ```
-POST /api/v1/sync/push       -- push entries (idempotent with idempotency_key)
-GET  /api/v1/sync/pull        -- pull entries (cursor-based, incremental)
-GET  /api/v1/sync/status      -- sync status, entry counts by producer and kind
-GET  /api/v1/search           -- full-text search across tenant entries
-POST /api/v1/auth/register    -- user registration
-POST /api/v1/auth/login       -- login (returns JWT cookie)
-POST /api/v1/auth/api-keys    -- API key CRUD
-GET  /api/v1/health           -- health check
-GET  /api/v1/account          -- account management, export, deletion
+POST   /api/v1/sync/push              -- push entries (API key; idempotent with idempotency_key)
+GET    /api/v1/sync/pull              -- pull entries (API key; cursor-based, incremental)
+GET    /api/v1/sync/status            -- entry counts by producer and kind (API key)
+GET    /api/v1/search                 -- full-text search across tenant entries (API key)
+POST   /api/v1/auth/register          -- registration (first account, or REGISTRATION_ENABLED)
+POST   /api/v1/auth/login             -- login (returns a session token and sets the cookie)
+POST   /api/v1/auth/api-keys          -- create an API key (session)
+GET    /api/v1/auth/api-keys          -- list API keys (session)
+DELETE /api/v1/auth/api-keys/{id}     -- revoke an API key (session)
+GET    /api/v1/account                -- profile (session)
+PATCH  /api/v1/account                -- change email or password (session)
+DELETE /api/v1/account                -- deactivate for operator purge (session)
+GET    /api/v1/account/export         -- account and tenant metadata (session)
+GET    /api/v1/health                 -- health check
 ```
+
+Cookie-authenticated state changes and dashboard form posts must pass the same-origin (CSRF) check in `routers/auth.py`; Bearer-JWT requests are exempt.
 
 See `docs/api-reference.md` for full endpoint documentation.
 
@@ -48,74 +55,33 @@ valt status        -- sync status
 valt search        -- full-text search
 ```
 
-The CLI is a thin layer over the client SDK in `src/valt/client/`. Run `valt <command> --help` for flags; README.md is regenerated from that output.
+The CLI is a thin layer over the client SDK in `src/valt/client/`. Run `valt <command> --help` for flags. README.md documents each command by hand; update it when a command's flags or behavior change.
 
-## File Structure
+Operator maintenance runs server-side, not through `valt`: `python -m valt.server.maintenance purge-deleted|prune-idempotency [--older-than 30d] [--dry-run]`.
+
+## Repository Layout
 
 ```
 src/valt/
-  __init__.py                     # Version
-  cli.py                          # CLI entry point (Click, uses valt.client)
-  client/                         # Python client SDK (Valt, Entry, services, cursor store)
+  cli.py                 # valt CLI (Click + Rich), built on valt.client
+  client/                # Python client SDK: Valt, services, models, exceptions, config, cursor store
   server/
-    main.py                       # App factory, middleware stack, served ASGI assembly
-    config.py                     # Settings (env vars, LRU cached)
-    database.py                   # AsyncSession, engine setup
-    models.py                     # SQLAlchemy ORM (User, Tenant, ApiKey, etc.)
-    schemas.py                    # Pydantic request/response models
-    monitoring.py                 # Optional Sentry init
-    middleware/
-      auth.py                     # API key auth (vlt_ prefix, bcrypt)
-      jwt_auth.py                 # JWT cookie auth (dashboard, owner_id check)
-      rate_limit.py               # Token bucket rate limiter
-      request_id.py               # X-Request-ID propagation
-      security_headers.py         # CSP, HSTS (https only) and other response headers
-    routers/
-      sync.py                     # Push/pull/status (advisory lock, idempotency)
-      search.py                   # PostgreSQL FTS
-      auth.py                     # Register, login, API key management
-      account.py                  # Account settings, export, deletion
-      dashboard.py                # Dashboard endpoints
-      health.py                   # Health check
-    services/
-      identity.py                 # Canonical email, registration gate, login, active tenant
-      passwords.py                # Password rules, bcrypt hashing (threaded helpers, dummy hash)
-      tenant.py                   # Tenant provisioning
-      tenant_schema.py            # Schema name lookup + validation
-    static/                       # dashboard.css, dashboard.js, vendor/ (Bootstrap, htmx; see vendor/README.md)
-    templates/                    # Dashboard Jinja templates (no inline script or CDN URLs)
-
-alembic/versions/
-  001_initial_public_schema.py    # Users, tenants, api_keys, devices, sync tables
-  002_add_stripe_customer_id.py   # stripe_customer_id on tenants
-  003_add_response_json_to_sync_idempotency.py  # Idempotency response caching
-  004_remove_billing_metering_and_devices.py     # Drops the billing, metering and device tables and columns
-  005_drop_deleted_tenants_purge_due_at.py       # Drops deleted_tenants.purge_due_at (operator sets the grace period)
-  006_add_user_token_version.py   # users.token_version (session revocation)
-  007_lowercase_user_emails.py    # Lowercases users.email; refuses on case-only duplicates
-
-tests/
-  conftest.py                     # Production app with the limiter off, fixtures (mocked DB)
-  test_account.py                 # Account GET, PATCH and export responses
-  test_auth.py                    # Auth + JWT tests, session revocation, same-origin rule
-  test_identity.py                # Identity service, lowercase email, registration gate
-  test_cli.py                     # CLI command tests
-  test_health.py                  # Health endpoint tests
-  test_schemas.py                 # Pydantic validation tests
-  test_search.py                  # Search endpoint tests
-  test_sync.py                    # Sync push/pull/status + idempotency tests
-  test_client.py                  # Client SDK tests
-  test_dashboard.py               # Dashboard routes, CSRF, API key creation
-  test_startup_warning.py         # Startup configuration warnings
-  test_proxy_headers.py           # TRUSTED_PROXY_IPS parsing and forwarded-header trust
-  test_security_headers.py        # Response policy across response classes, HSTS, docs policy
-  test_static_assets.py           # Vendored dashboard assets, integrity, licenses
-  test_configure_tailscale_https.py  # Tailscale Serve helper (stub tailscale/curl)
-
-scripts/
-  migration_smoke.py              # Seeded upgrade/downgrade proof for migrations (CI migration-smoke)
-  configure-tailscale-https.sh    # Tailscale Serve HTTPS for a homeserver (docs/deployment.md)
+    main.py              # App factory, middleware stack, served ASGI assembly (main:app)
+    config.py            # Settings from environment variables and .env
+    maintenance.py       # python -m valt.server.maintenance (purge-deleted, prune-idempotency)
+    models.py, schemas.py, database.py
+    middleware/          # API key and session auth, rate limit, push body limit, request ID, security headers
+    routers/             # HTTP routes: sync, search, auth, account, dashboard, health
+    services/            # identity, passwords, tenant provisioning, schema lookup, maintenance
+    static/              # dashboard CSS/JS and vendored Bootstrap and htmx (see static/vendor/README.md)
+    templates/           # dashboard Jinja templates (no inline script or CDN URLs)
+alembic/versions/        # numbered migrations (001, 002, ...); each docstring says what it changes
+tests/                   # one test_<area>.py per module or router; conftest.py builds the app with a mocked DB
+scripts/                 # migration_smoke.py (CI migration check), configure-tailscale-https.sh
+docs/                    # API reference, deployment guide, design spec, SDK design
 ```
+
+Tests named `*_postgres.py` need a real PostgreSQL (`VALT_TEST_DATABASE_URL`) and are skipped without one.
 
 ## Development
 
@@ -124,6 +90,7 @@ uv sync --extra dev               # Install dependencies (server + test tooling)
 uv run pytest                     # Run all tests (no PostgreSQL needed; DB is mocked)
 uv run pytest -x -q               # Stop on first failure, quiet
 uv run ruff check .               # Lint
+uv run ruff format --check .      # Formatting (CI checks it)
 uv run mypy src/valt/             # Type check (strict)
 ```
 
@@ -133,7 +100,7 @@ Migrations need a real PostgreSQL: point `DATABASE_URL` at one and run `uv run a
 
 - **Conventional Commits:** `feat(client): add iter_pull generator`, `fix(sync): handle stale cursor`, `docs: clarify cursor semantics`. Present tense, imperative mood, small descriptive scope.
 - **Atomic commits:** one logical change per commit.
-- **Before committing:** tests pass (`uv run pytest -x -q`), and ruff and mypy are clean on the files you changed.
+- **Before committing:** tests pass (`uv run pytest -x -q`), `ruff check` and `ruff format --check` are clean, and mypy is clean on the files you changed.
 - **Branches:** one branch per change; do not stack unrelated work on an existing branch.
 
 ## Coding Conventions
@@ -152,7 +119,9 @@ Committed tests, fixtures, examples, docs and comments use abstract placeholder 
 
 | Document | Path | Description |
 |----------|------|-------------|
-| API Reference | `docs/api-reference.md` | Full endpoint docs with examples |
-| Design Spec | `docs/design-spec.md` | Architecture decisions |
+| API Reference | `docs/api-reference.md` | Endpoints, authentication, CSRF rule, status codes, limits |
+| Design Spec | `docs/design-spec.md` | Architecture and design decisions |
 | Client SDK Design | `docs/sdk/design-client-sdk.md` | Python SDK architecture |
-| Deployment | `docs/deployment.md` | Docker Compose, reverse proxy, Tailscale, backups |
+| Deployment | `docs/deployment.md` | Docker Compose, reverse proxy, Tailscale, backups, maintenance, upgrading |
+
+Docs describe shipped behavior only; mark anything not built as not implemented. When a change alters an endpoint, setting, status code or CLI flag, update the README and these docs in the same change.
