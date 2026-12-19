@@ -211,7 +211,7 @@ The [deployment guide](deployment.md) is the operator reference. Design points:
 4. **Sync cursor.** The server-assigned `change_seq`, not timestamps, which avoids clock skew and duplicate-timestamp problems.
 5. **Tombstones.** Kept in the change feed so clients that were offline can still observe deletes.
 6. **Content schema evolution.** Clients declare `schema_version` and handle compatibility themselves; the server stores it and does not inspect content.
-7. **One distribution.** The `valt` package holds the client SDK, the CLI and the server code. The client installs with only its own dependencies; the server's live in the `server` extra.
+7. **One distribution.** The `valt-sync` distribution (import package `valt`) holds the client SDK, the CLI and the server code. The client installs with only its own dependencies; the server's live in the `server` extra.
 
 ## 9. Open questions
 

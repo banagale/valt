@@ -60,7 +60,7 @@ src/valt/
   server/              # the server; not imported by the client
 ```
 
-There is one distribution, `valt`. A plain install brings only the client dependencies (httpx, pydantic, click, rich) and gives both the SDK and the `valt` command. The server's dependencies live in the `server` extra, and the client never imports server code. The server itself is supported from a source checkout; see the [deployment guide](../deployment.md).
+There is one distribution, `valt-sync`, which provides the `valt` import package. A plain install brings only the client dependencies (httpx, pydantic, click, rich) and gives both the SDK and the `valt` command. The server's dependencies live in the `server` extra, and the client never imports server code. The server itself is supported from a source checkout; see the [deployment guide](../deployment.md).
 
 The package requires Python 3.13 or later.
 

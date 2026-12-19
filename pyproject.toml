@@ -1,5 +1,5 @@
 [project]
-name = "valt"
+name = "valt-sync"
 version = "0.1.0"
 description = "Cloud sync platform for CLI tools"
 readme = "README.md"
@@ -49,7 +49,7 @@ server = [
     "email-validator>=2.3",
 ]
 dev = [
-    "valt[server]",
+    "valt-sync[server]",
     "pytest>=9.0",
     "pytest-asyncio>=1.3",
     "pytest-cov>=7.0",

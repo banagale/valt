@@ -1343,7 +1343,7 @@ wheels = [
 ]
 
 [[package]]
-name = "valt"
+name = "valt-sync"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
@@ -1408,7 +1408,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15" },
     { name = "sqlalchemy", extras = ["asyncio"], marker = "extra == 'server'", specifier = ">=2.0.48" },
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'server'", specifier = ">=0.42" },
-    { name = "valt", extras = ["server"], marker = "extra == 'dev'" },
+    { name = "valt-sync", extras = ["server"], marker = "extra == 'dev'" },
 ]
 provides-extras = ["server", "dev"]
 
